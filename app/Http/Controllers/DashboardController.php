@@ -129,6 +129,9 @@ class DashboardController extends Controller
             ->get();
 
         $waSetting = $user->whatsappSetting;
+        $categories = $user->categories()->get();
+        $defaultServerWalletId = $waSetting?->default_server_wallet_id
+            ?? $wallets->firstWhere('is_server_balance', true)?->id;
 
         $notifications = collect();
         foreach ($budgets as $b) {
@@ -166,6 +169,8 @@ class DashboardController extends Controller
             'transactions' => $transactions,
             'waLogs' => $waLogs,
             'waSetting' => $waSetting,
+            'categories' => $categories,
+            'defaultServerWalletId' => $defaultServerWalletId,
             'notifications' => $notifications,
             'summary' => [
                 'total_balance' => $totalBalance,

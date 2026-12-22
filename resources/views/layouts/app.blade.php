@@ -62,13 +62,13 @@
                                 </svg>
                                 <span class="hide-when-collapsed">Dashboard</span>
                             </a>
-                            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#riwayat-transaksi" class="m3-nav-item">
+                            <a href="{{ route('transactions.index', ['scope' => $activeScope !== 'all' ? $activeScope : null]) }}" class="m3-nav-item" aria-current="{{ request()->routeIs('transactions.*') ? 'page' : 'false' }}">
                                 <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/>
                                 </svg>
                                 <span class="hide-when-collapsed">Riwayat Transaksi</span>
                             </a>
-                            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#dompet-saya" class="m3-nav-item">
+                            <a href="{{ route('wallets.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('wallets.*') ? 'page' : 'false' }}">
                                 <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/>
                                 </svg>
@@ -80,12 +80,12 @@
                     <div>
                         <div class="hide-when-collapsed m3-nav-label">Kontrol &amp; Otomasi</div>
                         <div class="space-y-1">
-                            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#anggaran-kategori" class="m3-nav-item">
+                            <a href="{{ route('categories.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('categories.*', 'budgets.*') ? 'page' : 'false' }}">
                                 <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z"/>
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M20.488 9H15V3.512A9.025 9.025 0 0120.488 9z"/>
                                 </svg>
-                                <span class="hide-when-collapsed">Batas Anggaran</span>
+                                <span class="hide-when-collapsed">Kategori &amp; Anggaran</span>
                             </a>
                             <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#bot-wa-panel" class="m3-nav-item">
                                 <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
@@ -203,7 +203,7 @@
             </span>
             <span>Dashboard</span>
         </a>
-        <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#riwayat-transaksi" class="m3-bottom-link">
+        <a href="{{ route('transactions.index') }}" class="m3-bottom-link {{ request()->routeIs('transactions.*') ? 'is-active' : '' }}">
             <span class="m3-bottom-pill">
                 <svg class="w-5 h-5" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2"/>
@@ -211,7 +211,7 @@
             </span>
             <span>Transaksi</span>
         </a>
-        <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#dompet-saya" class="m3-bottom-link">
+        <a href="{{ route('wallets.index') }}" class="m3-bottom-link {{ request()->routeIs('wallets.*') ? 'is-active' : '' }}">
             <span class="m3-bottom-pill">
                 <svg class="w-5 h-5" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/>
@@ -219,13 +219,13 @@
             </span>
             <span>Dompet</span>
         </a>
-        <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#bot-wa-panel" class="m3-bottom-link">
+        <a href="{{ route('categories.index') }}" class="m3-bottom-link {{ request()->routeIs('categories.*', 'budgets.*') ? 'is-active' : '' }}">
             <span class="m3-bottom-pill">
                 <svg class="w-5 h-5" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z"/>
                 </svg>
             </span>
-            <span>Log WA</span>
+            <span>Anggaran</span>
         </a>
         <a href="{{ route('settings.edit') }}" class="m3-bottom-link {{ request()->routeIs('settings.*') ? 'is-active' : '' }}">
             <span class="m3-bottom-pill">
@@ -257,9 +257,9 @@
 
         <nav aria-label="Menu Mobile" class="space-y-1.5">
             <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}" class="m3-nav-item" aria-current="{{ request()->routeIs('dashboard*') ? 'page' : 'false' }}">Dashboard</a>
-            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#riwayat-transaksi" data-close-dialog class="m3-nav-item">Riwayat Transaksi</a>
-            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#dompet-saya" data-close-dialog class="m3-nav-item">Dompet Bersama</a>
-            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#anggaran-kategori" data-close-dialog class="m3-nav-item">Batas Anggaran</a>
+            <a href="{{ route('transactions.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('transactions.*') ? 'page' : 'false' }}">Riwayat Transaksi</a>
+            <a href="{{ route('wallets.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('wallets.*') ? 'page' : 'false' }}">Dompet Bersama</a>
+            <a href="{{ route('categories.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('categories.*', 'budgets.*') ? 'page' : 'false' }}">Kategori &amp; Anggaran</a>
             <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#bot-wa-panel" data-close-dialog class="m3-nav-item">Log Bot WhatsApp</a>
             <a href="{{ route('settings.edit') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('settings.*') ? 'page' : 'false' }}">Profil &amp; Pengaturan</a>
         </nav>

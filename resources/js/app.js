@@ -415,4 +415,135 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }
     });
+
+    // 10. Dynamic Transaction Create/Edit Form Fields (Stage 2)
+    const syncTxFormFields = (form, preserveTarget = false) => {
+        const typeSelect = form.querySelector('[data-tx-type-select]');
+        const scopeSelect = form.querySelector('[data-tx-scope-select]');
+        const walletLabel = form.querySelector('[data-tx-wallet-label]');
+        const targetWrap = form.querySelector('[data-tx-target-wrap]');
+        const targetSelect = targetWrap?.querySelector('select');
+        const targetLabel = form.querySelector('[data-tx-target-label]');
+        const amountLabel = form.querySelector('[data-tx-amount-label]');
+        const amountInput = form.querySelector('[data-tx-amount-input]');
+        const costWrap = form.querySelector('[data-tx-cost-wrap]');
+        const costInput = form.querySelector('[data-tx-cost-input]');
+        const profitPreview = form.querySelector('[data-tx-profit-preview]');
+
+        if (!typeSelect) return;
+        const type = typeSelect.value;
+
+        if (type === 'sale') {
+            if (scopeSelect && !preserveTarget) scopeSelect.value = 'konter';
+            if (walletLabel) walletLabel.textContent = 'Dompet Bayar Pelanggan (Cash / DANA / BCA)';
+            if (targetWrap) targetWrap.hidden = false;
+            if (targetLabel) targetLabel.textContent = 'Potong Modal dari Dompet Server (opsional)';
+            if (targetSelect) {
+                targetSelect.required = false;
+                if (!preserveTarget && targetSelect.dataset.defaultServer) {
+                    targetSelect.value = targetSelect.dataset.defaultServer;
+                }
+            }
+            if (amountLabel) amountLabel.innerHTML = 'Harga Jual (Rp) <span aria-hidden="true">*</span>';
+            if (costWrap) costWrap.hidden = false;
+        } else if (type === 'transfer') {
+            if (walletLabel) walletLabel.textContent = 'Dari Dompet Asal';
+            if (targetWrap) targetWrap.hidden = false;
+            if (targetLabel) targetLabel.innerHTML = 'Ke Dompet Tujuan <span aria-hidden="true">*</span>';
+            if (targetSelect) targetSelect.required = true;
+            if (amountLabel) amountLabel.innerHTML = 'Nominal Transfer (Rp) <span aria-hidden="true">*</span>';
+            if (costWrap) costWrap.hidden = true;
+        } else {
+            if (walletLabel) walletLabel.textContent = 'Dompet';
+            if (targetWrap) targetWrap.hidden = true;
+            if (targetSelect) {
+                targetSelect.required = false;
+                targetSelect.value = '';
+            }
+            if (amountLabel) amountLabel.innerHTML = 'Nominal (Rp) <span aria-hidden="true">*</span>';
+            if (costWrap) costWrap.hidden = true;
+        }
+
+        if (profitPreview && amountInput && costInput) {
+            const jual = Number(amountInput.value || 0);
+            const modal = Number(costInput.value || 0);
+            if (type === 'sale' && jual > 0 && modal > 0) {
+                const laba = jual - modal;
+                profitPreview.textContent = `Perkiraan laba kotor: ${laba >= 0 ? '+' : '-'}${fmtRp(Math.abs(laba))}`;
+            } else {
+                profitPreview.textContent = '';
+            }
+        }
+    };
+
+    document.querySelectorAll('form[data-tx-form]').forEach((form) => {
+        syncTxFormFields(form, false);
+        form.querySelector('[data-tx-type-select]')?.addEventListener('change', () => syncTxFormFields(form, false));
+        form.querySelector('[data-tx-amount-input]')?.addEventListener('input', () => syncTxFormFields(form, true));
+        form.querySelector('[data-tx-cost-input]')?.addEventListener('input', () => syncTxFormFields(form, true));
+    });
+
+    // 11. Populate & Open Edit / Opname Modals (Wallets, Categories, Transactions)
+    document.querySelectorAll('[data-edit-wallet]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('wallet-edit-dialog');
+            const form = document.getElementById('wallet-edit-form');
+            if (!dialog || !form) return;
+            form.action = btn.dataset.action || '';
+            document.getElementById('ew-name').value = btn.dataset.name || '';
+            document.getElementById('ew-type').value = btn.dataset.type || 'bank';
+            document.getElementById('ew-aliases').value = btn.dataset.aliases || '';
+            document.getElementById('ew-server').checked = btn.dataset.server === '1';
+            dialog.showModal();
+        });
+    });
+
+    document.querySelectorAll('[data-adjust-wallet]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('wallet-adjust-dialog');
+            const form = document.getElementById('wallet-adjust-form');
+            const sub = document.getElementById('wallet-adjust-subtitle');
+            if (!dialog || !form) return;
+            form.action = btn.dataset.action || '';
+            document.getElementById('aw-balance').value = btn.dataset.balance || '0';
+            document.getElementById('aw-notes').value = '';
+            if (sub) sub.textContent = `Dompet: ${btn.dataset.name || ''} (sistem: ${fmtRp(btn.dataset.balance)})`;
+            dialog.showModal();
+        });
+    });
+
+    document.querySelectorAll('[data-edit-category]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('cat-edit-dialog');
+            const form = document.getElementById('cat-edit-form');
+            if (!dialog || !form) return;
+            form.action = btn.dataset.action || '';
+            document.getElementById('ec-name').value = btn.dataset.name || '';
+            document.getElementById('ec-scope').value = btn.dataset.scope || 'pribadi';
+            document.getElementById('ec-type').value = btn.dataset.type || 'expense';
+            document.getElementById('ec-keywords').value = btn.dataset.keywords || '';
+            dialog.showModal();
+        });
+    });
+
+    document.querySelectorAll('[data-edit-tx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('tx-edit-dialog');
+            const form = document.getElementById('tx-edit-form');
+            if (!dialog || !form) return;
+            form.action = btn.dataset.action || '';
+            document.getElementById('etx-type').value = btn.dataset.type || 'expense';
+            document.getElementById('etx-scope').value = btn.dataset.scope || 'pribadi';
+            document.getElementById('etx-title').value = btn.dataset.title || '';
+            document.getElementById('etx-wallet').value = btn.dataset.wallet || '';
+            document.getElementById('etx-target').value = btn.dataset.target || '';
+            document.getElementById('etx-category').value = btn.dataset.category || '';
+            document.getElementById('etx-amount').value = btn.dataset.amount || '0';
+            document.getElementById('etx-cost').value = btn.dataset.cost || '0';
+            document.getElementById('etx-date').value = btn.dataset.date || '';
+            document.getElementById('etx-notes').value = btn.dataset.notes || '';
+            syncTxFormFields(form, true);
+            dialog.showModal();
+        });
+    });
 });

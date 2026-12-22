@@ -27,12 +27,11 @@
                 {{ $scopeDescription }} · <span class="font-semibold" style="color: var(--on-surface);">{{ $periodLabel }}</span>.
             </p>
             <div class="pt-2 flex flex-wrap items-center gap-2.5">
-                <a href="{{ route('dashboard', ['scope' => 'konter', 'period' => $period]) }}" class="m3-btn-primary no-underline">
-                    <span>Lihat Laba Konter</span>
-                    <span aria-hidden="true">→</span>
-                </a>
-                <a href="{{ route('settings.edit') }}" class="m3-btn-tonal no-underline">
-                    <span>Atur Profil &amp; Nomor WA</span>
+                <button type="button" command="show-modal" commandfor="tx-create-dialog" class="m3-btn-primary">
+                    <span>+ Catat Transaksi</span>
+                </button>
+                <a href="{{ route('transactions.index', ['scope' => $scope !== 'all' ? $scope : null]) }}" class="m3-btn-tonal no-underline">
+                    <span>Kelola Semua Transaksi</span>
                 </a>
             </div>
         </div>
@@ -47,6 +46,12 @@
             @endforeach
         </nav>
     </section>
+
+    @if (session('status_tx'))
+        <div role="status" class="rounded-2xl p-3.5 text-xs font-medium bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-500/30">
+            {{ session('status_tx') }}
+        </div>
+    @endif
 
     <!-- 4-Column Metric Stat Cards -->
     <section aria-labelledby="kpi-heading">
@@ -223,7 +228,7 @@
                     <h2 id="wallets-heading" class="text-[15.75px] font-bold">Dompet Bersama</h2>
                     <p class="text-[11.5px] text-muted">Termasuk kata kunci alias untuk Bot WA</p>
                 </div>
-                <span class="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold" style="background-color: var(--primary-container); color: var(--on-primary-container);">{{ $wallets->count() }} Aktif</span>
+                <a href="{{ route('wallets.index') }}" class="text-xs font-semibold hover:underline no-underline" style="color: var(--primary);">Kelola →</a>
             </div>
 
             <div class="space-y-2.5">
@@ -263,9 +268,12 @@
     <!-- Budgets + Live Bot WA Logs -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <section id="anggaran-kategori" class="m3-tonal-card lg:col-span-6 space-y-4" aria-labelledby="budget-heading">
-            <div>
-                <h2 id="budget-heading" class="text-[15.75px] font-bold">Batas Anggaran Bulan Ini</h2>
-                <p class="text-[11.5px] text-muted">Dihitung otomatis dari transaksi pengeluaran di database</p>
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <h2 id="budget-heading" class="text-[15.75px] font-bold">Batas Anggaran Bulan Ini</h2>
+                    <p class="text-[11.5px] text-muted">Dihitung otomatis dari transaksi pengeluaran di database</p>
+                </div>
+                <a href="{{ route('categories.index') }}" class="text-xs font-semibold hover:underline no-underline shrink-0" style="color: var(--primary);">Atur →</a>
             </div>
 
             <div class="space-y-3.5">
@@ -462,18 +470,19 @@
                 </svg>
             </div>
             <div>
-                <h2 id="banner-heading" class="text-[14.5px] font-bold">Tahap 1 Aktif: Database, Login &amp; Pembukuan Konter Siap</h2>
-                <p class="text-xs opacity-85">Pastikan nomor WhatsApp &amp; kata sandi sudah diperbarui di Pengaturan sebelum lanjut ke Tahap 2 (CRUD Web).</p>
+                <h2 id="banner-heading" class="text-[14.5px] font-bold">Tahap 2 Aktif: Kelola Dompet, Anggaran &amp; Transaksi Lengkap</h2>
+                <p class="text-xs opacity-85">Catat penjualan konter, kelola dompet &amp; alias WA langsung dari web sebelum integrasi Bot WA di Tahap 3.</p>
             </div>
         </div>
-        <a href="{{ route('settings.edit') }}" class="m3-btn-primary shrink-0 no-underline">
-            <span>Buka Pengaturan Akun</span>
+        <a href="{{ route('wallets.index') }}" class="m3-btn-primary shrink-0 no-underline">
+            <span>Kelola Dompet &amp; Alias</span>
         </a>
     </section>
 </div>
 @endsection
 
 @section('dialogs')
+    @include('transactions._create_dialog')
     <!-- Quick Search Dialog (Ctrl+K) -->
     <dialog id="quick-search-dialog" closedby="any" class="app-dialog" aria-labelledby="quick-search-title">
         <div class="p-5 sm:p-6 space-y-4">
