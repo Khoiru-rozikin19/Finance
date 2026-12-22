@@ -1,0 +1,418 @@
+document.addEventListener('DOMContentLoaded', () => {
+    // 1. Light-dismiss fallback for browsers lacking <dialog closedby="any">
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+        const isOutside = (e, dialog) => {
+            const r = dialog.getBoundingClientRect();
+            return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+            let pressedOutside = false;
+            dialog.addEventListener('pointerdown', (e) => {
+                pressedOutside = isOutside(e, dialog);
+            });
+            dialog.addEventListener('pointerup', (e) => {
+                if (pressedOutside && isOutside(e, dialog)) dialog.close();
+            });
+        }
+    }
+
+    // 2. Fallback for Invoker Commands (`command` / `commandfor`) on older browsers
+    if (!('commandForElement' in HTMLButtonElement.prototype)) {
+        document.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[command][commandfor]');
+            if (!btn) return;
+            const target = document.getElementById(btn.getAttribute('commandfor'));
+            if (!target || target.tagName !== 'DIALOG') return;
+            const cmd = btn.getAttribute('command');
+            if (cmd === 'show-modal' && !target.open) target.showModal();
+            if (cmd === 'close' && target.open) target.close();
+        });
+    }
+
+    // Close dialog helper without inline onclick handlers
+    document.querySelectorAll('[data-close-dialog]').forEach((el) => {
+        el.addEventListener('click', () => el.closest('dialog')?.close());
+    });
+
+    // 3. Password visibility toggle (for Login / Settings forms)
+    document.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+        const targetId = btn.getAttribute('data-toggle-password');
+        const input = targetId ? document.getElementById(targetId) : null;
+        if (!input) return;
+
+        btn.addEventListener('click', () => {
+            const showing = input.type === 'text';
+            input.type = showing ? 'password' : 'text';
+            btn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+            btn.setAttribute('aria-label', showing ? 'Tampilkan kata sandi' : 'Sembunyikan kata sandi');
+        });
+    });
+
+    // 4. Accessible :user-invalid ARIA sync & fallback (Modern Web Guidance)
+    if (document.querySelector('form[data-validate-form]')) {
+        const linkError = (el, shown) => {
+            const errorId = el.dataset.error;
+            if (!errorId) return;
+            const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter((id) => id && id !== errorId);
+            if (shown) ids.push(errorId);
+            if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
+            else el.removeAttribute('aria-describedby');
+        };
+
+        const supportsUserInvalid = CSS.supports('selector(:user-invalid)');
+        const dirtyState = new WeakMap();
+        const flagged = new WeakSet();
+
+        const syncField = (el, fromSubmitOrBlur = false) => {
+            if (!el.matches?.('input, select, textarea') || el.type === 'hidden') return;
+            let invalid = false;
+
+            if (supportsUserInvalid) {
+                invalid = el.matches(':user-invalid');
+            } else {
+                const state = dirtyState.get(el) || { hasInteracted: false, hasBlurred: false };
+                if (fromSubmitOrBlur && (state.hasInteracted || state.hasBlurred)) {
+                    invalid = !el.validity.valid;
+                    el.classList.toggle('user-invalid-fallback', invalid);
+                } else if (!state.hasBlurred) {
+                    invalid = false;
+                } else {
+                    invalid = !el.validity.valid;
+                    el.classList.toggle('user-invalid-fallback', invalid);
+                }
+            }
+
+            if (invalid) {
+                el.setAttribute('aria-invalid', 'true');
+                linkError(el, true);
+                flagged.add(el);
+            } else if (flagged.has(el) || el.getAttribute('aria-invalid') !== 'true') {
+                el.setAttribute('aria-invalid', 'false');
+                linkError(el, false);
+                flagged.delete(el);
+            }
+        };
+
+        document.querySelectorAll('form[data-validate-form] input, form[data-validate-form] select, form[data-validate-form] textarea').forEach((el) => {
+            if (el.type !== 'hidden') el.setAttribute('aria-invalid', 'false');
+        });
+
+        document.addEventListener('blur', (e) => {
+            const form = e.target.closest?.('form[data-validate-form]');
+            if (!form) return;
+            const state = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+            state.hasBlurred = true;
+            dirtyState.set(e.target, state);
+            syncField(e.target, true);
+        }, true);
+
+        document.addEventListener('input', (e) => {
+            const form = e.target.closest?.('form[data-validate-form]');
+            if (!form) return;
+            const state = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+            state.hasInteracted = true;
+            dirtyState.set(e.target, state);
+            syncField(e.target, false);
+        });
+
+        document.addEventListener('invalid', (e) => {
+            const form = e.target.closest?.('form[data-validate-form]');
+            if (!form) return;
+            dirtyState.set(e.target, { hasInteracted: true, hasBlurred: true });
+            syncField(e.target, true);
+        }, true);
+    }
+
+    // 5. Desktop Sidebar Collapse Toggle (264px <-> 76px rail)
+    const appShell = document.getElementById('app-shell');
+    const sidebarToggleBtn = document.getElementById('sidebar-collapse-btn');
+    sidebarToggleBtn?.addEventListener('click', () => {
+        if (!appShell) return;
+        const collapsed = appShell.classList.toggle('is-collapsed');
+        sidebarToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    });
+
+    // 6. Ctrl+K Quick Search Shortcut
+    const quickSearchDialog = document.getElementById('quick-search-dialog');
+    const quickSearchInput = document.getElementById('quick-search-input');
+    const quickSearchResults = document.getElementById('quick-search-results');
+
+    const escapeHtml = (str) => String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const fmtRp = (num) => 'Rp ' + Number(num || 0).toLocaleString('id-ID');
+
+    const renderQuickSearch = (query) => {
+        if (!quickSearchResults) return;
+        const q = query.trim().toLowerCase();
+        const rows = Array.from(document.querySelectorAll('#tx-tbody tr[data-tx-row]'));
+        const matches = rows.filter((r) => !q || (r.textContent || '').toLowerCase().includes(q)).slice(0, 6);
+
+        if (matches.length === 0) {
+            quickSearchResults.innerHTML = '<div class="text-xs text-muted py-4 text-center">Tidak ada transaksi ditemukan.</div>';
+            return;
+        }
+        quickSearchResults.innerHTML = '';
+        matches.forEach((row) => {
+            const title = row.querySelector('th .font-semibold')?.textContent || '-';
+            const meta = row.querySelector('th .font-mono-num')?.textContent || '';
+            const amt = row.querySelector('td:last-child div')?.textContent || '';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'm3-row-card w-full flex items-center justify-between gap-3 text-start hover:border-[var(--primary)] cursor-pointer';
+            btn.innerHTML = `
+                <div class="min-w-0">
+                    <div class="text-sm font-semibold truncate">${escapeHtml(title)}</div>
+                    <div class="text-xs text-muted truncate">${escapeHtml(meta)}</div>
+                </div>
+                <div class="font-mono-num text-sm font-bold shrink-0">${escapeHtml(amt)}</div>
+            `;
+            btn.addEventListener('click', () => {
+                quickSearchDialog?.close();
+                const txSearch = document.getElementById('tx-search');
+                if (txSearch) {
+                    txSearch.value = title;
+                    applyTxFilters();
+                }
+                document.getElementById('riwayat-transaksi')?.scrollIntoView({ behavior: 'smooth' });
+            });
+            quickSearchResults.appendChild(btn);
+        });
+    };
+
+    if (quickSearchDialog) {
+        document.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                if (!quickSearchDialog.open) {
+                    quickSearchDialog.showModal();
+                    renderQuickSearch('');
+                }
+            }
+        });
+
+        quickSearchInput?.addEventListener('input', (e) => renderQuickSearch(e.target.value));
+        document.querySelectorAll('[commandfor="quick-search-dialog"]').forEach((btn) => {
+            btn.addEventListener('click', () => renderQuickSearch(quickSearchInput?.value || ''));
+        });
+    }
+
+    // 7. Theme settings controller (System / Light / Dark + Header quick toggle)
+    const metaScheme = document.querySelector('meta[name="color-scheme"]');
+    const themeRadios = document.querySelectorAll('input[name="theme-preference"]');
+    const headerThemeBtn = document.getElementById('header-theme-btn');
+
+    const getEffectiveTheme = () => {
+        const content = metaScheme?.content || 'light dark';
+        if (content === 'dark') return 'dark';
+        if (content === 'light') return 'light';
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    };
+
+    const syncThemeUI = () => {
+        let saved = 'system';
+        try {
+            const raw = localStorage.getItem('color-scheme');
+            if (raw === 'light' || raw === 'dark') saved = raw;
+        } catch (_) {}
+        themeRadios.forEach((r) => {
+            r.checked = r.value === saved;
+        });
+    };
+    syncThemeUI();
+
+    const setColorScheme = (mode) => {
+        try {
+            if (mode === 'system') {
+                localStorage.removeItem('color-scheme');
+                if (metaScheme) metaScheme.content = 'light dark';
+            } else {
+                localStorage.setItem('color-scheme', mode);
+                if (metaScheme) metaScheme.content = mode;
+            }
+        } catch (_) {
+            if (metaScheme) metaScheme.content = mode === 'system' ? 'light dark' : mode;
+        }
+        syncThemeUI();
+    };
+
+    themeRadios.forEach((radio) => {
+        radio.addEventListener('change', () => {
+            if (radio.checked) setColorScheme(radio.value);
+        });
+    });
+
+    headerThemeBtn?.addEventListener('click', () => {
+        const sysDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const target = getEffectiveTheme() === 'dark' ? 'light' : 'dark';
+        if ((target === 'dark' && sysDark) || (target === 'light' && !sysDark)) {
+            setColorScheme('system');
+        } else {
+            setColorScheme(target);
+        }
+    });
+
+    window.addEventListener('storage', (e) => {
+        if (e.key === 'color-scheme' && metaScheme) {
+            metaScheme.content = e.newValue ?? 'light dark';
+            syncThemeUI();
+        }
+    });
+
+    // 8. Transaction Table Filter & Search
+    let activeFilter = 'all';
+    const filterBtns = document.querySelectorAll('[data-tx-filter]');
+    const searchInput = document.getElementById('tx-search');
+    const txTbody = document.getElementById('tx-tbody');
+    const txEmptyRow = document.getElementById('tx-empty-row');
+    const txCountLabel = document.getElementById('tx-count-label');
+
+    const applyTxFilters = () => {
+        if (!txTbody) return;
+        const q = (searchInput?.value || '').trim().toLowerCase();
+        const rows = txTbody.querySelectorAll('tr[data-tx-row]');
+        let visible = 0;
+        rows.forEach((row) => {
+            const type = row.getAttribute('data-type') || '';
+            const source = (row.getAttribute('data-source') || '').toLowerCase();
+            const text = (row.textContent || '').toLowerCase();
+
+            let matchFilter = true;
+            if (activeFilter === 'wa') {
+                matchFilter = source.includes('wa') || source.includes('ai');
+            } else if (activeFilter !== 'all') {
+                matchFilter = type === activeFilter;
+            }
+            const matchSearch = !q || text.includes(q);
+            const show = matchFilter && matchSearch;
+            row.hidden = !show;
+            if (show) visible++;
+        });
+        if (txEmptyRow) txEmptyRow.hidden = visible > 0;
+        if (txCountLabel) txCountLabel.textContent = `${visible} transaksi ditampilkan`;
+    };
+
+    filterBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            activeFilter = btn.getAttribute('data-tx-filter') || 'all';
+            filterBtns.forEach((b) => {
+                b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+                b.classList.toggle('is-active', b === btn);
+            });
+            applyTxFilters();
+        });
+    });
+
+    searchInput?.addEventListener('input', applyTxFilters);
+
+    // 9. Konter + Personal WhatsApp Parser Preview (single modal in Dashboard)
+    const parseAmountToken = (token, unit = '') => {
+        const base = parseFloat(String(token).replace(',', '.'));
+        if (Number.isNaN(base)) return 0;
+        const u = unit.toLowerCase();
+        if (u === 'jt' || u === 'juta') return Math.round(base * 1_000_000);
+        if (u === 'rb' || u === 'ribu' || u === 'k') return Math.round(base * 1_000);
+        return Math.round(base);
+    };
+
+    const parseWaChatText = (raw) => {
+        const text = raw.trim();
+        const lower = text.toLowerCase();
+
+        // Check konter sale with explicit modal & jual: e.g. "m 20150 j 22rb" or "20150 22000"
+        let type = 'expense';
+        let scope = 'pribadi';
+        let amount = 0;
+        let costAmount = 0;
+
+        const mModalJual = lower.match(/\bm(?:odal)?\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\s+j(?:ual)?\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/);
+        const mTwoNumbers = lower.match(/\b(\d{4,6}|\d+(?:[.,]\d+)?\s*(?:rb|ribu|k))\s+(\d{4,6}|\d+(?:[.,]\d+)?\s*(?:rb|ribu|k))\b/);
+
+        if (mModalJual) {
+            type = 'sale';
+            scope = 'konter';
+            costAmount = parseAmountToken(mModalJual[1], mModalJual[2] || '');
+            amount = parseAmountToken(mModalJual[3], mModalJual[4] || '');
+        } else if (/\b(kulak|deposit|tf|transfer|pindah)\b/.test(lower)) {
+            type = 'transfer';
+            scope = /\b(server|chip|pulsa|konter)\b/.test(lower) ? 'konter' : 'pribadi';
+        } else if (/\b(pulsa|token|kuota|tsel|xl|isat|tri|smartfren)\b/.test(lower) && mTwoNumbers) {
+            type = 'sale';
+            scope = 'konter';
+            const firstMatch = mTwoNumbers[1].match(/(\d+(?:[.,]\d+)?)\s*(rb|ribu|k)?/i);
+            const secondMatch = mTwoNumbers[2].match(/(\d+(?:[.,]\d+)?)\s*(rb|ribu|k)?/i);
+            costAmount = firstMatch ? parseAmountToken(firstMatch[1], firstMatch[2] || '') : 0;
+            amount = secondMatch ? parseAmountToken(secondMatch[1], secondMatch[2] || '') : 0;
+        } else if (/\b(admin|tarik|jasa|gaji|masuk|omzet|pendapatan)\b/.test(lower)) {
+            type = 'income';
+            scope = /\b(admin|tarik|jasa|konter|omzet)\b/.test(lower) ? 'konter' : 'pribadi';
+        } else if (/\b(konter|nota|wifi konter|listrik konter)\b/.test(lower)) {
+            type = 'expense';
+            scope = 'konter';
+        }
+
+        if (amount === 0) {
+            const mAmt = lower.match(/(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/);
+            if (mAmt) amount = parseAmountToken(mAmt[1], mAmt[2] || '');
+        }
+
+        let wallet = 'Cash / Laci Konter';
+        if (/\bbca\b/.test(lower)) wallet = 'Bank BCA';
+        else if (/\b(dana|gopay|qris|ovo)\b/.test(lower)) wallet = 'DANA & GoPay';
+        else if (type !== 'transfer' && /\bserver\b/.test(lower)) wallet = 'Saldo Server Pulsa';
+
+        let category = scope === 'konter' ? 'Operasional Konter' : 'Makan & Minum';
+        if (type === 'sale') category = /\btoken\b/.test(lower) ? 'Token Listrik & PPOB' : 'Penjualan Pulsa & Kuota';
+        else if (type === 'transfer') category = 'Kulak / Transfer Dompet';
+        else if (type === 'income') category = scope === 'konter' ? 'Jasa Transfer & Admin' : 'Pemasukan Lainnya';
+        else if (/\b(bensin|pertalite|parkir)\b/.test(lower)) category = 'Transportasi & BBM';
+        else if (/\b(sabun|indomaret|beras|rumah)\b/.test(lower)) category = 'Kebutuhan Rumah & Pribadi';
+
+        return {
+            scope,
+            type,
+            wallet,
+            category,
+            amount: amount || 20000,
+            costAmount,
+            profit: type === 'sale' && costAmount > 0 ? amount - costAmount : 0,
+            raw: text,
+        };
+    };
+
+    const waSimForm = document.getElementById('wa-sim-form');
+    const waSimInput = document.getElementById('wa-sim-input');
+    const waSimResult = document.getElementById('wa-sim-result');
+
+    document.querySelectorAll('[data-wa-sample]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            if (waSimInput) {
+                waSimInput.value = chip.getAttribute('data-wa-sample') || '';
+                waSimInput.focus();
+            }
+        });
+    });
+
+    waSimForm?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const raw = (waSimInput?.value || '').trim();
+        if (!raw) return;
+        const parsed = parseWaChatText(raw);
+
+        if (waSimResult) {
+            waSimResult.hidden = false;
+            const profitHtml = parsed.type === 'sale' && parsed.costAmount > 0
+                ? `<div class="text-xs text-muted mt-1">Modal Server: <span class="font-mono-num">${fmtRp(parsed.costAmount)}</span> · Laba Konter: <strong class="font-mono-num text-blue-700 dark:text-blue-300">+${fmtRp(parsed.profit)}</strong></div>`
+                : '';
+
+            waSimResult.innerHTML = `
+                <div class="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1">✔ Hasil Parsing (${escapeHtml(parsed.scope.toUpperCase())} · ${escapeHtml(parsed.type)})</div>
+                <div class="text-xs">Kategori: <strong>${escapeHtml(parsed.category)}</strong> · Dompet: <strong>${escapeHtml(parsed.wallet)}</strong> · Nominal: <strong class="font-mono-num">${fmtRp(parsed.amount)}</strong></div>
+                ${profitHtml}
+            `;
+        }
+    });
+});

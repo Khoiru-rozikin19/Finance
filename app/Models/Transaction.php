@@ -1,0 +1,78 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class Transaction extends Model
+{
+    protected $fillable = [
+        'user_id',
+        'scope',
+        'type',
+        'wallet_id',
+        'target_wallet_id',
+        'category_id',
+        'title',
+        'amount',
+        'cost_amount',
+        'source',
+        'raw_message',
+        'notes',
+        'transacted_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'amount' => 'integer',
+            'cost_amount' => 'integer',
+            'transacted_at' => 'datetime',
+        ];
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function wallet(): BelongsTo
+    {
+        return $this->belongsTo(Wallet::class, 'wallet_id');
+    }
+
+    public function targetWallet(): BelongsTo
+    {
+        return $this->belongsTo(Wallet::class, 'target_wallet_id');
+    }
+
+    public function category(): BelongsTo
+    {
+        return $this->belongsTo(Category::class);
+    }
+
+    public function profitAmount(): int
+    {
+        if ($this->type !== 'sale') {
+            return 0;
+        }
+
+        return $this->amount - $this->cost_amount;
+    }
+
+    public function sourceLabel(): string
+    {
+        return match ($this->source) {
+            'wa_rule' => 'Bot WA',
+            'wa_ai' => 'AI Parser',
+            'wa_receipt' => 'AI Struk',
+            default => 'Web',
+        };
+    }
+
+    public function isFromWhatsapp(): bool
+    {
+        return str_starts_with((string) $this->source, 'wa_');
+    }
+}
