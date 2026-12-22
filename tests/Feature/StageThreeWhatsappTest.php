@@ -133,4 +133,46 @@ class StageThreeWhatsappTest extends TestCase
         $this->assertSame($startBca, $bca->balance);
         $this->assertSame(1, Transaction::where('raw_message', 'tsel 15rb m 15150 j 17rb cash')->where('user_id', $user->id)->count());
     }
+
+    public function test_gemini_ai_fallback_uses_query_key_and_reports_errors(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $dana = Wallet::where('user_id', $user->id)->where('name', 'DANA & GoPay')->firstOrFail();
+
+        $user->whatsappSetting->update([
+            'ai_enabled' => true,
+            'ai_provider' => 'gemini',
+            'ai_model' => 'gemini-2.5-flash',
+            'ai_api_key' => 'AQ.TestKey123',
+        ]);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AQ.TestKey123' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'scope' => 'pribadi',
+                                'type' => 'expense',
+                                'title' => 'Bayar Listrik',
+                                'amount' => 50000,
+                                'cost_amount' => 0,
+                                'wallet_id' => $dana->id,
+                                'target_wallet_id' => null,
+                                'category_id' => null,
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $this->actingAs($user)
+            ->post('/whatsapp/simulate', [
+                'message' => 'tadi bayar listrik lima puluh ribu pakai dana',
+            ])
+            ->assertRedirect(route('whatsapp.index'))
+            ->assertSessionHas('wa_test_result', fn (string $r) => str_contains($r, 'wa_ai') && str_contains($r, '50.000'));
+    }
 }

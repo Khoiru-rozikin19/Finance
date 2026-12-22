@@ -5,9 +5,17 @@ namespace App\Services;
 use App\Models\User;
 use App\Models\WhatsappSetting;
 use Illuminate\Support\Facades\Http;
+use Throwable;
 
 class AiParserService
 {
+    private ?string $lastError = null;
+
+    public function getLastError(): ?string
+    {
+        return $this->lastError;
+    }
+
     /**
      * Parse natural Indonesian text or a receipt image using configured cloud AI (Gemini or Groq).
      *
@@ -20,13 +28,28 @@ class AiParserService
         ?string $imageBase64 = null,
         string $mimeType = 'image/jpeg'
     ): ?array {
-        if (! $setting->ai_enabled || empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
+        $this->lastError = null;
+
+        if (! $setting->ai_enabled) {
+            $this->lastError = 'AI belum diaktifkan.';
+
             return null;
         }
 
-        $walletsPrompt = $user->wallets()
-            ->where('is_active', true)
-            ->get()
+        if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
+            $this->lastError = 'API Key atau provider AI belum diisi.';
+
+            return null;
+        }
+
+        $wallets = $user->wallets()->where('is_active', true)->get();
+        if ($wallets->isEmpty()) {
+            $this->lastError = 'Belum ada dompet aktif di database.';
+
+            return null;
+        }
+
+        $walletsPrompt = $wallets
             ->map(fn ($w) => "- id={$w->id}, name=\"{$w->name}\", aliases=".implode(',', $w->aliases ?? []).', server='.($w->is_server_balance ? 'yes' : 'no'))
             ->implode("\n");
 
@@ -34,6 +57,8 @@ class AiParserService
             ->get()
             ->map(fn ($c) => "- id={$c->id}, name=\"{$c->name}\", scope={$c->scope}, type={$c->type}")
             ->implode("\n");
+
+        $defaultWalletId = ($wallets->firstWhere('type', 'cash') ?? $wallets->first())->id;
 
         $systemInstruction = <<<PROMPT
 Kamu adalah parser transaksi keuangan pribadi & usaha konter pulsa berbahasa Indonesia.
@@ -57,19 +82,50 @@ Daftar Kategori:
 {$categoriesPrompt}
 PROMPT;
 
+        $decoded = null;
         if ($setting->ai_provider === 'gemini') {
-            return $this->callGemini($setting, $systemInstruction, $text, $imageBase64, $mimeType);
-        }
-
-        if ($setting->ai_provider === 'groq') {
+            $decoded = $this->callGemini($setting, $systemInstruction, $text, $imageBase64, $mimeType);
+        } elseif ($setting->ai_provider === 'groq') {
             if ($imageBase64 !== null) {
+                $this->lastError = 'Groq tidak mendukung foto struk; pilih provider Google Gemini.';
+
                 return null;
             }
-
-            return $this->callGroq($setting, $systemInstruction, $text);
+            $decoded = $this->callGroq($setting, $systemInstruction, $text);
         }
 
-        return null;
+        if ($decoded === null) {
+            return null;
+        }
+
+        // Normalize fields safely so downstream LedgerService never fails on minor AI formatting quirks
+        $scope = in_array($decoded['scope'] ?? '', ['pribadi', 'konter'], true) ? $decoded['scope'] : 'pribadi';
+        $type = in_array($decoded['type'] ?? '', ['sale', 'expense', 'income', 'transfer'], true) ? $decoded['type'] : 'expense';
+        $walletId = (int) ($decoded['wallet_id'] ?? 0);
+        if (! $wallets->contains('id', $walletId)) {
+            $walletId = $defaultWalletId;
+        }
+
+        $targetWalletId = ! empty($decoded['target_wallet_id']) ? (int) $decoded['target_wallet_id'] : null;
+        if ($targetWalletId && ! $wallets->contains('id', $targetWalletId)) {
+            $targetWalletId = null;
+        }
+
+        $categoryId = ! empty($decoded['category_id']) ? (int) $decoded['category_id'] : null;
+        if ($categoryId && ! $user->categories()->whereKey($categoryId)->exists()) {
+            $categoryId = null;
+        }
+
+        return [
+            'scope' => $scope,
+            'type' => $type,
+            'title' => mb_substr(trim((string) ($decoded['title'] ?? 'Transaksi WA AI')), 0, 120),
+            'amount' => (int) $decoded['amount'],
+            'cost_amount' => $type === 'sale' ? max(0, (int) ($decoded['cost_amount'] ?? 0)) : 0,
+            'wallet_id' => $walletId,
+            'target_wallet_id' => $targetWalletId,
+            'category_id' => $categoryId,
+        ];
     }
 
     /**
@@ -83,7 +139,8 @@ PROMPT;
         string $mimeType
     ): ?array {
         $model = $setting->ai_model ?: 'gemini-2.5-flash';
-        $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent";
+        $apiKey = trim((string) $setting->ai_api_key);
+        $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key=".urlencode($apiKey);
 
         $parts = [
             ['text' => $instruction."\n\nPesan/Keterangan user: ".($text !== '' ? $text : 'Baca foto struk ini')],
@@ -98,23 +155,35 @@ PROMPT;
             ];
         }
 
-        $response = Http::timeout(20)
-            ->withHeaders(['x-goog-api-key' => $setting->ai_api_key])
-            ->post($endpoint, [
+        try {
+            $response = Http::timeout(25)->post($endpoint, [
                 'contents' => [['parts' => $parts]],
                 'generationConfig' => [
                     'responseMimeType' => 'application/json',
                     'temperature' => 0.1,
                 ],
             ]);
+        } catch (Throwable $e) {
+            $this->lastError = 'Gagal terhubung ke API Gemini: '.$e->getMessage();
+
+            return null;
+        }
 
         if (! $response->successful()) {
+            $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
+            $this->lastError = "Gemini HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 160);
+
             return null;
         }
 
         $rawText = (string) data_get($response->json(), 'candidates.0.content.parts.0.text', '');
+        $decoded = $this->decodeJsonPayload($rawText);
 
-        return $this->decodeJsonPayload($rawText);
+        if ($decoded === null && $this->lastError === null) {
+            $this->lastError = 'Gemini tidak menemukan nominal transaksi yang valid.';
+        }
+
+        return $decoded;
     }
 
     /**
@@ -124,19 +193,28 @@ PROMPT;
     {
         $model = $setting->ai_model ?: 'llama-3.3-70b-versatile';
 
-        $response = Http::timeout(20)
-            ->withToken((string) $setting->ai_api_key)
-            ->post('https://api.groq.com/openai/v1/chat/completions', [
-                'model' => $model,
-                'temperature' => 0.1,
-                'response_format' => ['type' => 'json_object'],
-                'messages' => [
-                    ['role' => 'system', 'content' => $instruction],
-                    ['role' => 'user', 'content' => $text],
-                ],
-            ]);
+        try {
+            $response = Http::timeout(20)
+                ->withToken(trim((string) $setting->ai_api_key))
+                ->post('https://api.groq.com/openai/v1/chat/completions', [
+                    'model' => $model,
+                    'temperature' => 0.1,
+                    'response_format' => ['type' => 'json_object'],
+                    'messages' => [
+                        ['role' => 'system', 'content' => $instruction],
+                        ['role' => 'user', 'content' => $text],
+                    ],
+                ]);
+        } catch (Throwable $e) {
+            $this->lastError = 'Gagal terhubung ke API Groq: '.$e->getMessage();
+
+            return null;
+        }
 
         if (! $response->successful()) {
+            $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
+            $this->lastError = "Groq HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 160);
+
             return null;
         }
 
@@ -154,7 +232,17 @@ PROMPT;
         $cleaned = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', $cleaned) ?? $cleaned;
         $decoded = json_decode(trim($cleaned), true);
 
-        if (! is_array($decoded) || isset($decoded['error'])) {
+        if (! is_array($decoded)) {
+            $this->lastError = 'Respons AI bukan JSON valid.';
+
+            return null;
+        }
+
+        if (isset($decoded[0]) && is_array($decoded[0])) {
+            $decoded = $decoded[0];
+        }
+
+        if (isset($decoded['error'])) {
             return null;
         }
 

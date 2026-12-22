@@ -58,18 +58,21 @@ class WhatsappBotService
         $payload = $imageBase64 === null ? $this->parseWithRules($user, $setting, $text) : null;
 
         // 3. AI Fallback (for natural sentences or receipt photos)
+        $aiError = null;
         if ($payload === null && $setting->ai_enabled) {
             $aiPayload = $this->aiParser->parse($user, $setting, $text, $imageBase64, $mimeType);
             if ($aiPayload !== null) {
                 $payload = $aiPayload;
                 $source = $imageBase64 !== null ? 'wa_receipt' : 'wa_ai';
+            } else {
+                $aiError = $this->aiParser->getLastError();
             }
         }
 
         if ($payload === null) {
-            $errorMsg = $imageBase64 !== null
+            $errorMsg = $aiError ?: ($imageBase64 !== null
                 ? 'Foto struk belum bisa dibaca (aktifkan AI Gemini di menu Bot WhatsApp).'
-                : 'Nominal atau format transaksi belum dikenali. Contoh: "makan 20rb cash" atau "tsel 20rb m 20150 j 22rb cash".';
+                : 'Nominal atau format transaksi belum dikenali. Contoh: "makan 20rb cash" atau "tsel 20rb m 20150 j 22rb cash".');
 
             $log = null;
             if (! $dryRun) {
