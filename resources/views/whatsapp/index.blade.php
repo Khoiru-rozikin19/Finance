@@ -218,6 +218,10 @@
                                     id="wa-ai-model"
                                     name="ai_model"
                                     type="text"
+                                    autocomplete="off"
+                                    autocorrect="off"
+                                    autocapitalize="none"
+                                    spellcheck="false"
                                     value="{{ old('ai_model', $setting->ai_model) }}"
                                     placeholder="gemini-2.5-flash / llama-3.3-70b-versatile"
                                     class="m3-input min-h-10 py-2 text-sm font-mono-num"
@@ -235,10 +239,14 @@
                             <input
                                 id="wa-ai-key"
                                 name="ai_api_key"
-                                type="password"
+                                type="text"
                                 autocomplete="off"
+                                autocorrect="off"
+                                autocapitalize="none"
+                                spellcheck="false"
+                                data-lpignore="true"
                                 placeholder="{{ ! empty($setting->ai_api_key) ? '••••••••••••••••••••' : 'Tempel API Key Gemini / Groq' }}"
-                                class="m3-input min-h-10 py-2 text-sm font-mono-num"
+                                class="m3-input min-h-10 py-2 text-sm font-mono-num masked-secret"
                             >
                             @if (! empty($setting->ai_api_key))
                                 <label class="inline-flex items-center gap-2 text-[11px] text-rose-700 dark:text-rose-400 mt-1.5 cursor-pointer">

@@ -309,6 +309,10 @@ body {
     border-color: #dc2626;
 }
 
+.masked-secret {
+    -webkit-text-security: disc;
+}
+
 .field-error {
     display: none;
     margin-block-start: 0.25rem;
