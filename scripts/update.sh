@@ -100,7 +100,7 @@ fi
 if [[ -d "$APP_DIR/whatsapp-gateway" ]]; then
     if [[ "$FORCE_FULL" == true || ! -d "$APP_DIR/whatsapp-gateway/node_modules" ]] || echo "$CHANGED_FILES" | grep -qE '^whatsapp-gateway/package'; then
         echo "==> Menginstal dependency WhatsApp Gateway (Baileys)..."
-        npm --prefix "$APP_DIR/whatsapp-gateway" install --omit=dev
+        npm --prefix "$APP_DIR/whatsapp-gateway" install --omit=dev --no-package-lock
     fi
 fi
 

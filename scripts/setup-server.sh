@@ -151,7 +151,7 @@ npm run build
 
 if [[ -d "$APP_DIR/whatsapp-gateway" ]]; then
     echo "==> Menginstal dependency Baileys Bot WhatsApp..."
-    npm --prefix "$APP_DIR/whatsapp-gateway" install --omit=dev
+    npm --prefix "$APP_DIR/whatsapp-gateway" install --omit=dev --no-package-lock
 fi
 
 echo "==> Menjalankan migrasi database..."

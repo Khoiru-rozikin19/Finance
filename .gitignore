@@ -15,6 +15,7 @@
 /auth.json
 /node_modules
 /whatsapp-gateway/node_modules
+/whatsapp-gateway/package-lock.json
 /whatsapp-gateway/auth_info
 /public/build
 /public/fonts-manifest.dev.json
