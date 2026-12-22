@@ -15,6 +15,7 @@ echo "Direktori : $APP_DIR"
 echo "Commit    : $(git rev-parse --short HEAD 2>/dev/null || echo '-') ($(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-'))"
 echo "Port      : $APP_PORT"
 echo "Health /up: HTTP $(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${APP_PORT}/up" || echo "000")"
+echo "WA Gateway: $(curl -s "http://127.0.0.1:3001/status" | grep -oE '"status":"[^"]+"' || echo "offline")"
 
 if command -v pm2 >/dev/null 2>&1; then
     echo ""

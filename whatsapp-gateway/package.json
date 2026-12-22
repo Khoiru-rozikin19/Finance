@@ -1,0 +1,16 @@
+{
+  "name": "finbot-whatsapp-gateway",
+  "version": "1.0.0",
+  "description": "Baileys WhatsApp Gateway for FinBot Ledger",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}

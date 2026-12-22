@@ -97,6 +97,18 @@ else
     echo "--> Tidak ada perubahan resources CSS/JS, build dilewati."
 fi
 
+if [[ -d "$APP_DIR/whatsapp-gateway" ]]; then
+    if [[ "$FORCE_FULL" == true || ! -d "$APP_DIR/whatsapp-gateway/node_modules" ]] || echo "$CHANGED_FILES" | grep -qE '^whatsapp-gateway/package'; then
+        echo "==> Menginstal dependency WhatsApp Gateway (Baileys)..."
+        npm --prefix "$APP_DIR/whatsapp-gateway" install --omit=dev
+    fi
+fi
+
+if [[ -f .env ]] && ! grep -qE '^WA_WEBHOOK_SECRET=.+' .env; then
+    WA_SECRET="$(php -r 'echo bin2hex(random_bytes(24));')"
+    printf '\nWA_GATEWAY_URL=http://127.0.0.1:3001\nWA_GATEWAY_PORT=3001\nWA_WEBHOOK_SECRET=%s\n' "$WA_SECRET" >> .env
+fi
+
 echo "==> [5/6] Migrasi database & refresh cache Laravel..."
 php artisan migrate --force
 php artisan optimize:clear
@@ -104,7 +116,7 @@ php artisan config:cache
 php artisan route:cache
 php artisan view:cache
 
-echo "==> [6/6] Me-restart web server (port $APP_PORT)..."
+echo "==> [6/6] Me-restart web server (port $APP_PORT) & Bot WhatsApp..."
 if command -v pm2 >/dev/null 2>&1; then
     if pm2 describe finbot-web >/dev/null 2>&1; then
         pm2 restart finbot-web --update-env
@@ -113,6 +125,13 @@ if command -v pm2 >/dev/null 2>&1; then
             --name finbot-web \
             --cwd "$APP_DIR" \
             --time
+    fi
+    if [[ -f "$APP_DIR/whatsapp-gateway/ecosystem.config.js" ]]; then
+        if pm2 describe finbot-wa >/dev/null 2>&1; then
+            pm2 restart finbot-wa --update-env
+        else
+            pm2 start "$APP_DIR/whatsapp-gateway/ecosystem.config.js"
+        fi
     fi
     pm2 save || true
 else

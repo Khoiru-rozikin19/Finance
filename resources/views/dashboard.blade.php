@@ -156,10 +156,10 @@
             <article class="m3-promo-card m3-promo-sky">
                 <div class="flex items-start justify-between gap-3">
                     <div class="space-y-1.5">
-                        <span class="inline-block px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wide text-white bg-sky-600">SIMULASI FORMAT CHAT</span>
-                        <h3 class="text-[15.5px] font-bold">Uji Coba Format Pesan Bot WA</h3>
+                        <span class="inline-block px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wide text-white bg-sky-600">BOT WHATSAPP &amp; AI</span>
+                        <h3 class="text-[15.5px] font-bold">Scan QR &amp; Uji Chat Bot WA</h3>
                         <p class="text-xs text-muted leading-relaxed">
-                            Coba format seperti <em>"tsel 20rb m 20150 j 22rb cash"</em> atau <em>"kulak server 1jt bca"</em> sebelum integrasi Baileys di Tahap 3.
+                            Tautkan WhatsApp via QR Baileys, atur API Gemini/Groq untuk foto struk, dan uji pencatatan langsung ke database.
                         </p>
                     </div>
                     <div class="w-10 h-10 rounded-full shrink-0 flex items-center justify-center" style="background-color: var(--surface-lowest); color: var(--primary);" aria-hidden="true">
@@ -169,10 +169,10 @@
                     </div>
                 </div>
                 <div>
-                    <button type="button" command="show-modal" commandfor="wa-sim-dialog" class="m3-btn-primary">
-                        <span>Buka Simulasi Chat WA</span>
+                    <a href="{{ route('whatsapp.index') }}" class="m3-btn-primary no-underline">
+                        <span>Buka Kontrol Bot WA</span>
                         <span aria-hidden="true">→</span>
-                    </button>
+                    </a>
                 </div>
             </article>
         </div>
@@ -470,12 +470,12 @@
                 </svg>
             </div>
             <div>
-                <h2 id="banner-heading" class="text-[14.5px] font-bold">Tahap 2 Aktif: Kelola Dompet, Anggaran &amp; Transaksi Lengkap</h2>
-                <p class="text-xs opacity-85">Catat penjualan konter, kelola dompet &amp; alias WA langsung dari web sebelum integrasi Bot WA di Tahap 3.</p>
+                <h2 id="banner-heading" class="text-[14.5px] font-bold">FinBot Ledger Siap Digunakan (Web + Bot WhatsApp &amp; AI)</h2>
+                <p class="text-xs opacity-85">Kelola dompet, catat penjualan konter pulsa, dan tautkan WhatsApp via QR di halaman Bot WA.</p>
             </div>
         </div>
-        <a href="{{ route('wallets.index') }}" class="m3-btn-primary shrink-0 no-underline">
-            <span>Kelola Dompet &amp; Alias</span>
+        <a href="{{ route('whatsapp.index') }}" class="m3-btn-primary shrink-0 no-underline">
+            <span>Tautkan Bot WhatsApp</span>
         </a>
     </section>
 </div>
@@ -497,44 +497,6 @@
                 <input id="quick-search-input" type="search" autofocus placeholder="Ketik nama produk, dompet, atau chat WA..." class="w-full min-h-10 px-4 py-2 rounded-full text-sm border border-[var(--outline-variant)]" style="background-color: var(--surface-low);">
             </div>
             <div id="quick-search-results" class="space-y-2 max-h-72 overflow-y-auto"></div>
-        </div>
-    </dialog>
-
-    <!-- WhatsApp Chat Simulator Dialog (Single clean simulator trigger) -->
-    <dialog id="wa-sim-dialog" closedby="any" class="app-dialog" aria-labelledby="wa-sim-title">
-        <div class="p-5 sm:p-6 space-y-4">
-            <div class="flex items-start justify-between gap-3">
-                <div>
-                    <h1 id="wa-sim-title" class="text-base font-bold">Uji Coba Simulasi Chat Bot WA</h1>
-                    <p class="text-xs text-muted mt-0.5">Preview cara bot menerjemahkan chat pribadi &amp; penjualan konter (belum tersimpan permanen ke DB sampai Tahap 3).</p>
-                </div>
-                <form method="dialog">
-                    <button type="submit" aria-label="Tutup simulasi" class="m3-icon-btn border border-[var(--outline-variant)]">✕</button>
-                </form>
-            </div>
-
-            <div class="space-y-2">
-                <span class="text-xs font-medium text-muted">Contoh format konter &amp; pribadi:</span>
-                <div class="flex flex-wrap gap-1.5">
-                    <button type="button" data-wa-sample="tsel 20rb m 20150 j 22rb cash" class="m3-chip text-xs">tsel 20rb m 20150 j 22rb cash</button>
-                    <button type="button" data-wa-sample="kulak server 1jt bca" class="m3-chip text-xs">kulak server 1jt bca</button>
-                    <button type="button" data-wa-sample="makan siang 18rb cash" class="m3-chip text-xs">makan siang 18rb cash</button>
-                </div>
-            </div>
-
-            <form id="wa-sim-form" class="space-y-3">
-                <div>
-                    <label for="wa-sim-input" class="block text-xs font-semibold mb-1.5">Pesan WhatsApp Anda</label>
-                    <input id="wa-sim-input" type="text" required autofocus placeholder="Contoh: token 50rb 50300 53000 dana" class="w-full min-h-10 px-4 py-2 rounded-full text-sm border border-[var(--outline-variant)]" style="background-color: var(--surface-low);">
-                </div>
-
-                <div id="wa-sim-result" hidden class="m3-row-card"></div>
-
-                <div class="flex justify-end gap-2 pt-2">
-                    <button type="button" data-close-dialog class="m3-chip px-4">Tutup</button>
-                    <button type="submit" class="m3-btn-primary">Coba Parse</button>
-                </div>
-            </form>
         </div>
     </dialog>
 @endsection

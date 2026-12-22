@@ -6,6 +6,7 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\TransactionController;
 use App\Http\Controllers\WalletController;
+use App\Http\Controllers\WhatsappController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware('guest')->group(function () {
@@ -40,6 +41,12 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings', [ProfileController::class, 'edit'])->name('settings.edit');
     Route::put('/settings/profile', [ProfileController::class, 'updateProfile'])->name('settings.profile.update');
     Route::put('/settings/password', [ProfileController::class, 'updatePassword'])->name('settings.password.update');
+
+    Route::get('/whatsapp', [WhatsappController::class, 'index'])->name('whatsapp.index');
+    Route::get('/whatsapp/status', [WhatsappController::class, 'gatewayStatus'])->name('whatsapp.status');
+    Route::post('/whatsapp/disconnect', [WhatsappController::class, 'disconnectGateway'])->name('whatsapp.disconnect');
+    Route::put('/whatsapp/settings', [WhatsappController::class, 'updateSettings'])->name('whatsapp.settings.update');
+    Route::post('/whatsapp/simulate', [WhatsappController::class, 'testSimulator'])->name('whatsapp.simulate');
 
     Route::post('/logout', [LoginController::class, 'logout'])->name('logout');
 });

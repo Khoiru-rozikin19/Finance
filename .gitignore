@@ -14,6 +14,8 @@
 /.zed
 /auth.json
 /node_modules
+/whatsapp-gateway/node_modules
+/whatsapp-gateway/auth_info
 /public/build
 /public/fonts-manifest.dev.json
 /public/hot

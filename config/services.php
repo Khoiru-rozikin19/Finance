@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'whatsapp' => [
+        'gateway_url' => env('WA_GATEWAY_URL', 'http://127.0.0.1:3001'),
+        'webhook_secret' => env('WA_WEBHOOK_SECRET', ''),
+    ],
+
 ];

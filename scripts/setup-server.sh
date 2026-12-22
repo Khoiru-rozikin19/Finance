@@ -130,6 +130,17 @@ if ! grep -qE '^APP_KEY=base64:.+' .env; then
     php artisan key:generate --force
 fi
 
+if ! grep -qE '^WA_GATEWAY_URL=' .env; then
+    set_env_kv "WA_GATEWAY_URL" "http://127.0.0.1:3001"
+fi
+if ! grep -qE '^WA_GATEWAY_PORT=' .env; then
+    set_env_kv "WA_GATEWAY_PORT" "3001"
+fi
+if ! grep -qE '^WA_WEBHOOK_SECRET=.+' .env; then
+    WA_SECRET="$(php -r 'echo bin2hex(random_bytes(24));')"
+    set_env_kv "WA_WEBHOOK_SECRET" "$WA_SECRET"
+fi
+
 echo "==> Menginstal dependency NPM & membuild aset Vite..."
 if [[ -f package-lock.json ]]; then
     npm ci
@@ -137,6 +148,11 @@ else
     npm install
 fi
 npm run build
+
+if [[ -d "$APP_DIR/whatsapp-gateway" ]]; then
+    echo "==> Menginstal dependency Baileys Bot WhatsApp..."
+    npm --prefix "$APP_DIR/whatsapp-gateway" install --omit=dev
+fi
 
 echo "==> Menjalankan migrasi database..."
 php artisan migrate --force
@@ -158,13 +174,17 @@ if [[ -d /usr/local/bin ]]; then
 fi
 
 # 6. Jalankan web server Laravel via PM2 (tanpa systemd) atau fallback nohup
-echo "==> Menjalankan web server di port $APP_PORT..."
+echo "==> Menjalankan web server di port $APP_PORT & gateway WhatsApp..."
 if command -v pm2 >/dev/null 2>&1; then
     pm2 delete finbot-web >/dev/null 2>&1 || true
     pm2 start "php artisan serve --host=0.0.0.0 --port=${APP_PORT}" \
         --name finbot-web \
         --cwd "$APP_DIR" \
         --time
+    if [[ -f "$APP_DIR/whatsapp-gateway/ecosystem.config.js" ]]; then
+        pm2 delete finbot-wa >/dev/null 2>&1 || true
+        pm2 start "$APP_DIR/whatsapp-gateway/ecosystem.config.js"
+    fi
     pm2 save || true
 else
     PID_FILE="$APP_DIR/storage/logs/web-server.pid"

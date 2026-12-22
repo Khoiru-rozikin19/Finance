@@ -546,4 +546,69 @@ document.addEventListener('DOMContentLoaded', () => {
             dialog.showModal();
         });
     });
+
+    // 12. WhatsApp Control Panel (/whatsapp): quick sample fill & live QR polling
+    document.querySelectorAll('[data-wa-fill]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const input = document.getElementById('wa-test-input');
+            if (input) {
+                input.value = btn.getAttribute('data-wa-fill') || '';
+                input.focus();
+            }
+        });
+    });
+
+    const waRefreshBtn = document.getElementById('wa-refresh-status-btn');
+    const waQrContainer = document.getElementById('wa-qr-container');
+    const waStatusBadge = document.getElementById('wa-status-badge');
+
+    const pollWaStatus = async () => {
+        const url = waRefreshBtn?.getAttribute('data-wa-status-url');
+        if (!url || !waQrContainer || !waStatusBadge) return;
+        try {
+            const res = await fetch(url, { headers: { Accept: 'application/json' } });
+            if (!res.ok) return;
+            const data = await res.json();
+            const status = data.status || 'offline';
+
+            const badgeMap = {
+                ready: { label: 'Terhubung (Online)', cls: 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' },
+                qr: { label: 'Siap Scan QR', cls: 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300' },
+                connecting: { label: 'Menghubungkan...', cls: 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300' },
+                offline: { label: 'Gateway Offline', cls: 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300' },
+            };
+            const info = badgeMap[status] || badgeMap.offline;
+            waStatusBadge.textContent = info.label;
+            waStatusBadge.className = info.cls;
+
+            if (data.qr_data_url) {
+                waQrContainer.innerHTML = `
+                    <div class="inline-block p-3 bg-white rounded-2xl border border-slate-200">
+                        <img src="${escapeHtml(data.qr_data_url)}" alt="QR Code WhatsApp FinBot" class="w-52 h-52 mx-auto">
+                    </div>
+                    <p class="text-xs text-muted leading-relaxed">
+                        Buka <strong>WhatsApp di HP</strong> → <strong>Perangkat Tertaut</strong> → <strong>Tautkan Perangkat</strong> lalu scan QR di atas.
+                    </p>
+                `;
+            } else if (status === 'ready') {
+                const phoneLine = data.phone ? `<div class="font-mono-num text-xs text-muted">Nomor Bot: +${escapeHtml(data.phone)}</div>` : '';
+                waQrContainer.innerHTML = `
+                    <div class="py-4 space-y-1">
+                        <div class="text-sm font-bold text-emerald-700 dark:text-emerald-400">WhatsApp Bot Aktif &amp; Siap Menerima Chat</div>
+                        ${phoneLine}
+                        <p class="text-xs text-muted pt-1">Kirim chat dari nomor whitelist (contoh: <em>"saldo"</em> atau <em>"makan 20rb cash"</em>).</p>
+                    </div>
+                `;
+            }
+        } catch (_) {}
+    };
+
+    if (waRefreshBtn) {
+        waRefreshBtn.addEventListener('click', pollWaStatus);
+        setInterval(() => {
+            if (!document.hidden && waStatusBadge?.textContent?.trim() !== 'Terhubung (Online)') {
+                pollWaStatus();
+            }
+        }, 4500);
+    }
 });

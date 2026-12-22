@@ -87,11 +87,11 @@
                                 </svg>
                                 <span class="hide-when-collapsed">Kategori &amp; Anggaran</span>
                             </a>
-                            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#bot-wa-panel" class="m3-nav-item">
+                            <a href="{{ route('whatsapp.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('whatsapp.*') ? 'page' : 'false' }}">
                                 <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
                                 </svg>
-                                <span class="hide-when-collapsed">Log Bot WhatsApp</span>
+                                <span class="hide-when-collapsed">Bot WhatsApp &amp; AI</span>
                             </a>
                         </div>
                     </div>
@@ -260,7 +260,7 @@
             <a href="{{ route('transactions.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('transactions.*') ? 'page' : 'false' }}">Riwayat Transaksi</a>
             <a href="{{ route('wallets.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('wallets.*') ? 'page' : 'false' }}">Dompet Bersama</a>
             <a href="{{ route('categories.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('categories.*', 'budgets.*') ? 'page' : 'false' }}">Kategori &amp; Anggaran</a>
-            <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}#bot-wa-panel" data-close-dialog class="m3-nav-item">Log Bot WhatsApp</a>
+            <a href="{{ route('whatsapp.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('whatsapp.*') ? 'page' : 'false' }}">Bot WhatsApp &amp; AI</a>
             <a href="{{ route('settings.edit') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('settings.*') ? 'page' : 'false' }}">Profil &amp; Pengaturan</a>
         </nav>
 
