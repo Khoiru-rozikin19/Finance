@@ -57,12 +57,36 @@ class WhatsappBotService
         $source = 'wa_rule';
         $payload = $imageBase64 === null ? $this->parseWithRules($user, $setting, $text) : null;
 
-        // 3. AI Fallback (for natural sentences or receipt photos)
+        // 3. AI Fallback / Assistant (transactions, financial Q&A, or general chat)
         $aiError = null;
         if ($payload === null && $setting->ai_enabled) {
-            $aiPayload = $this->aiParser->parse($user, $setting, $text, $imageBase64, $mimeType);
-            if ($aiPayload !== null) {
-                $payload = $aiPayload;
+            $aiResult = $this->aiParser->parse($user, $setting, $text, $imageBase64, $mimeType);
+            if ($aiResult !== null) {
+                if (($aiResult['intent'] ?? '') === 'reply') {
+                    $aiReply = (string) $aiResult['reply'];
+                    $log = null;
+
+                    if (! $dryRun) {
+                        $log = WaLog::create([
+                            'user_id' => $user->id,
+                            'sender_number' => $senderNumber,
+                            'message_type' => $imageBase64 !== null ? 'image' : 'text',
+                            'raw_message' => $text !== '' ? $text : '[Foto]',
+                            'parsed_payload' => ['intent' => 'reply', 'reply' => $aiReply],
+                            'status' => 'chat',
+                            'transaction_id' => null,
+                        ]);
+                    }
+
+                    return [
+                        'status' => 'chat',
+                        'reply' => $aiReply,
+                        'transaction' => null,
+                        'log' => $log,
+                    ];
+                }
+
+                $payload = $aiResult['payload'] ?? null;
                 $source = $imageBase64 !== null ? 'wa_receipt' : 'wa_ai';
             } else {
                 $aiError = $this->aiParser->getLastError();
@@ -290,6 +314,14 @@ class WhatsappBotService
     private function parseWithRules(User $user, WhatsappSetting $setting, string $text): ?array
     {
         $lower = mb_strtolower($text);
+
+        // Guard: skip rule parser for questions or conversational prompts so AI handles Q&A/chat safely
+        if (str_contains($lower, '?')
+            || preg_match('/^(apa|apakah|bagaimana|gimana|kenapa|mengapa|berapa|siapa|kapan|mana|tolong|jelaskan|kasih|coba|hitungin|menurutmu|halo|hai|hi|pagi|siang|sore|malam)\b/u', $lower)
+            || preg_match('/\b(dong|nih|ya\??|sih|gimana|berapa|bagaimana|kenapa|tolong|saran|tips)\b/u', $lower)) {
+            return null;
+        }
+
         $wallets = $user->wallets()->where('is_active', true)->get();
         $categories = $user->categories()->get();
 

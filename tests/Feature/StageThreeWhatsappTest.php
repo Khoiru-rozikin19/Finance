@@ -153,6 +153,7 @@ class StageThreeWhatsappTest extends TestCase
                     'content' => [
                         'parts' => [[
                             'text' => json_encode([
+                                'intent' => 'transaction',
                                 'scope' => 'pribadi',
                                 'type' => 'expense',
                                 'title' => 'Bayar Listrik',
@@ -174,5 +175,53 @@ class StageThreeWhatsappTest extends TestCase
             ])
             ->assertRedirect(route('whatsapp.index'))
             ->assertSessionHas('wa_test_result', fn (string $r) => str_contains($r, 'wa_ai') && str_contains($r, '50.000'));
+    }
+
+    public function test_gemini_answers_report_questions_and_general_chat_without_mutating_balances(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
+        $startCash = $cash->balance;
+
+        $user->whatsappSetting->update([
+            'ai_enabled' => true,
+            'ai_provider' => 'gemini',
+            'ai_model' => 'gemini-3.5-flash-lite',
+            'ai_api_key' => 'AQ.TestKey123',
+        ]);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestKey123' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'intent' => 'reply',
+                                'reply' => 'Laba bersih konter dan saldo Cash Rp 1.150.000 masih aman untuk modal pulsa 20rb!',
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $txCountBefore = Transaction::count();
+
+        // Question containing numbers ("20rb") must NOT be misparsed as a transaction!
+        $res = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'apakah saldo cash cukup untuk modal pulsa 20rb hari ini?',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'chat']);
+
+        $this->assertStringContainsString('1.150.000', (string) $res->json('reply'));
+        $this->assertSame($txCountBefore, Transaction::count());
+        $cash->refresh();
+        $this->assertSame($startCash, $cash->balance);
     }
 }

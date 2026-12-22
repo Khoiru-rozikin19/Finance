@@ -193,8 +193,8 @@
                     <div class="rounded-2xl p-4 border border-[var(--outline-variant)] space-y-3" style="background-color: var(--surface-lowest);">
                         <div class="flex items-center justify-between gap-2">
                             <div>
-                                <div class="text-xs font-bold">Fallback AI (Kalimat Bebas &amp; Foto Struk)</div>
-                                <div class="text-[11px] text-muted">Dipakai otomatis hanya jika format singkat rule parser tidak cocok atau saat mengirim foto struk.</div>
+                                <div class="text-xs font-bold">Asisten AI (Kalimat Bebas, Tanya Laporan, Chat &amp; Foto Struk)</div>
+                                <div class="text-[11px] text-muted">Menjawab pertanyaan laporan keuanganmu, chat bebas dengan Gemini, baca kalimat bebas, dan scan foto struk.</div>
                             </div>
                             <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0">
                                 <input type="checkbox" name="ai_enabled" value="1" class="w-4 h-4 rounded" {{ old('ai_enabled', $setting->ai_enabled) ? 'checked' : '' }}>
@@ -321,6 +321,8 @@
                             <td>
                                 @if ($log->status === 'processed')
                                     <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">Berhasil</span>
+                                @elseif ($log->status === 'chat')
+                                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300">Chat AI</span>
                                 @elseif ($log->status === 'failed')
                                     <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300">Gagal</span>
                                 @else
@@ -334,6 +336,8 @@
                                         ({{ $log->transaction->category?->name ?? '-' }} ·
                                         <span class="font-mono-num">Rp {{ number_format($log->transaction->amount, 0, ',', '.') }}</span>)
                                     </div>
+                                @elseif ($log->status === 'chat' && ! empty($log->parsed_payload['reply']))
+                                    <div class="text-muted line-clamp-2">{{ $log->parsed_payload['reply'] }}</div>
                                 @elseif ($log->error_message)
                                     <div class="text-rose-700 dark:text-rose-400">{{ $log->error_message }}</div>
                                 @else
