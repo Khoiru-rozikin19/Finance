@@ -8,6 +8,7 @@ const {
     DisconnectReason,
     fetchLatestBaileysVersion,
     downloadMediaMessage,
+    extractMessageContent,
     Browsers,
 } = require('@whiskeysockets/baileys');
 const express = require('express');
@@ -39,6 +40,9 @@ let connectedPhone = null;
 let isConnecting = false;
 let reconnectTimer = null;
 
+// Cache LID -> phone digits learned from contacts & chat syncs
+const lidToPhoneMap = new Map();
+
 // Track message IDs sent by this bot so "Message Yourself" never loops
 const sentMessageIds = new Set();
 const trackSentId = (id) => {
@@ -66,6 +70,62 @@ function extractPhoneDigits(jid) {
     return String(jid).split('@')[0].split(':')[0].replace(/\D+/g, '');
 }
 
+function rememberContactMapping(contact) {
+    if (!contact) return;
+    const lid = contact.lid || (String(contact.id || '').endsWith('@lid') ? contact.id : null);
+    const pn = contact.phoneNumber || (String(contact.id || '').endsWith('@s.whatsapp.net') ? contact.id : null);
+    if (lid && pn) {
+        const digits = extractPhoneDigits(pn);
+        if (digits) {
+            lidToPhoneMap.set(lid, digits);
+        }
+    }
+}
+
+async function resolveSenderPhone(currentSock, msg) {
+    const key = msg.key || {};
+    const jid = key.remoteJid || '';
+
+    // 1. Explicit alternate/PN fields added in Baileys 6.7+
+    const altCandidates = [key.senderPn, key.remoteJidAlt, key.participantAlt, key.participant];
+    for (const candidate of altCandidates) {
+        if (candidate && String(candidate).includes('@s.whatsapp.net')) {
+            const digits = extractPhoneDigits(candidate);
+            if (digits) {
+                if (jid.endsWith('@lid')) lidToPhoneMap.set(jid, digits);
+                return digits;
+            }
+        }
+    }
+
+    // 2. Standard phone JID directly in remoteJid
+    if (jid.endsWith('@s.whatsapp.net')) {
+        return extractPhoneDigits(jid);
+    }
+
+    // 3. Baileys internal signalRepository LID mapping
+    if (jid.endsWith('@lid')) {
+        try {
+            const lidMapper = currentSock?.signalRepository?.lidMapping;
+            if (lidMapper?.getPNForLID) {
+                const pnJid = await Promise.resolve(lidMapper.getPNForLID(jid));
+                const digits = extractPhoneDigits(pnJid);
+                if (digits) {
+                    lidToPhoneMap.set(jid, digits);
+                    return digits;
+                }
+            }
+        } catch (_) {}
+
+        // 4. Cached contact mapping
+        if (lidToPhoneMap.has(jid)) {
+            return lidToPhoneMap.get(jid);
+        }
+    }
+
+    return extractPhoneDigits(jid);
+}
+
 async function connectToWhatsApp() {
     if (isConnecting) return;
     isConnecting = true;
@@ -83,7 +143,7 @@ async function connectToWhatsApp() {
         sock = makeWASocket({
             version,
             auth: state,
-            logger: pino({ level: 'silent' }),
+            logger: pino({ level: 'error' }),
             browser: Browsers.ubuntu('FinBot Ledger'),
             syncFullHistory: false,
             markOnlineOnConnect: false,
@@ -134,11 +194,24 @@ async function connectToWhatsApp() {
                 connectionStatus = 'ready';
                 latestQrDataUrl = null;
                 connectedPhone = extractPhoneDigits(sock.user?.id || '');
+                if (sock.user?.lid && connectedPhone) {
+                    lidToPhoneMap.set(sock.user.lid.split(':')[0] + '@lid', connectedPhone);
+                }
                 console.log(`[FinBot WA] Terhubung sebagai +${connectedPhone}`);
             }
         });
 
         sock.ev.on('creds.update', saveCreds);
+
+        sock.ev.on('contacts.upsert', (contacts) => {
+            for (const c of contacts || []) rememberContactMapping(c);
+        });
+        sock.ev.on('contacts.update', (contacts) => {
+            for (const c of contacts || []) rememberContactMapping(c);
+        });
+        sock.ev.on('messaging-history.set', ({ contacts }) => {
+            for (const c of contacts || []) rememberContactMapping(c);
+        });
 
         sock.ev.on('messages.upsert', async ({ messages, type }) => {
             if (type !== 'notify' && type !== 'append') return;
@@ -153,13 +226,17 @@ async function connectToWhatsApp() {
                     if (msg.key.id && sentMessageIds.has(msg.key.id)) continue;
 
                     const botPhone = extractPhoneDigits(sock.user?.id || '');
-                    const candidateJid = msg.key.remoteJidAlt || msg.key.participantAlt || jid;
-                    const senderPhone = extractPhoneDigits(candidateJid);
+                    const senderPhone = await resolveSenderPhone(sock, msg);
+                    const botLidPrefix = sock.user?.lid ? sock.user.lid.split(':')[0] : '__none__';
 
-                    const isSelfChat = Boolean(msg.key.fromMe && botPhone && (senderPhone === botPhone || jid.includes(sock.user?.lid?.split(':')[0] || '__none__')));
+                    const isSelfChat = Boolean(
+                        msg.key.fromMe &&
+                        botPhone &&
+                        (senderPhone === botPhone || jid.includes(botLidPrefix))
+                    );
                     if (msg.key.fromMe && !isSelfChat) continue;
 
-                    const content = msg.message;
+                    const content = extractMessageContent(msg.message) || msg.message;
                     const text =
                         content.conversation ||
                         content.extendedTextMessage?.text ||
@@ -175,7 +252,7 @@ async function connectToWhatsApp() {
                             msg,
                             'buffer',
                             {},
-                            { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }
+                            { logger: pino({ level: 'error' }), reuploadRequest: sock.updateMediaMessage }
                         );
                         imageBase64 = buffer.toString('base64');
                     }
@@ -199,6 +276,8 @@ async function connectToWhatsApp() {
                     });
 
                     const data = await response.json().catch(() => null);
+                    console.log(`[FinBot WA] Pesan jid=${jid} senderPn=${msg.key.senderPn || '-'} resolved=${senderPhone} -> HTTP ${response.status} status=${data?.status || '-'} error=${data?.error || '-'}`);
+
                     if (data && data.reply) {
                         const sent = await sock.sendMessage(jid, { text: data.reply }, { quoted: msg });
                         trackSentId(sent?.key?.id);
