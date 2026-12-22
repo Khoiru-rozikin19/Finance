@@ -37,7 +37,7 @@ class StageThreeWhatsappTest extends TestCase
                 'allowed_numbers_text' => '081234567890, 089988776655',
                 'default_server_wallet_id' => $serverWallet->id,
                 'ai_provider' => 'gemini',
-                'ai_model' => 'gemini-2.5-flash',
+                'ai_model' => 'gemini-3.5-flash-lite',
                 'ai_api_key' => 'secret-gemini-key-test',
                 'ai_enabled' => '1',
                 'gateway_url' => 'http://127.0.0.1:3001',
@@ -143,12 +143,12 @@ class StageThreeWhatsappTest extends TestCase
         $user->whatsappSetting->update([
             'ai_enabled' => true,
             'ai_provider' => 'gemini',
-            'ai_model' => 'gemini-2.5-flash',
+            'ai_model' => 'gemini-3.5-flash-lite',
             'ai_api_key' => 'AQ.TestKey123',
         ]);
 
         Http::fake([
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AQ.TestKey123' => Http::response([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestKey123' => Http::response([
                 'candidates' => [[
                     'content' => [
                         'parts' => [[

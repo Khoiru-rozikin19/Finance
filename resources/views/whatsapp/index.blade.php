@@ -223,7 +223,7 @@
                                     autocapitalize="none"
                                     spellcheck="false"
                                     value="{{ old('ai_model', $setting->ai_model) }}"
-                                    placeholder="gemini-2.5-flash / llama-3.3-70b-versatile"
+                                    placeholder="gemini-3.5-flash-lite / llama-3.3-70b-versatile"
                                     class="m3-input min-h-10 py-2 text-sm font-mono-num"
                                 >
                             </div>

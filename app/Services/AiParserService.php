@@ -138,7 +138,7 @@ PROMPT;
         ?string $imageBase64,
         string $mimeType
     ): ?array {
-        $model = $setting->ai_model ?: 'gemini-2.5-flash';
+        $model = $setting->ai_model ?: 'gemini-3.5-flash-lite';
         $apiKey = trim((string) $setting->ai_api_key);
         $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key=".urlencode($apiKey);
 
