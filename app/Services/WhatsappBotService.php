@@ -340,6 +340,13 @@ class WhatsappBotService
         // Detect wallets mentioned in chat
         [$sourceWallet, $destWallet] = $this->detectWallets($lower, $wallets);
 
+        // 0. Cross-wallet konter sale / topup / tarik tunai with profit/admin:
+        //    e.g. "Jual dana 15k masuk ke cash untung 3k" or "topup dana 50k ke cash admin 3k"
+        $crossSale = $this->tryParseCrossWalletSale($lower, $wallets, $categories, $sourceWallet, $destWallet, $serverWallet);
+        if ($crossSale !== null) {
+            return $crossSale;
+        }
+
         // 1. Check Transfer / Kulak Saldo Server
         if (preg_match('/\b(kulak|deposit|isi\s?server|tf|transfer|top\s?up|pindah)\b/u', $lower)) {
             $amount = $this->extractSingleAmount($lower);
@@ -636,8 +643,125 @@ class WhatsappBotService
         if ($tx->wallet) {
             $lines[] = '• Saldo '.($tx->wallet->name).': Rp '.number_format($tx->wallet->balance, 0, ',', '.');
         }
+        if (in_array($tx->type, ['sale', 'transfer'], true) && $tx->targetWallet && $tx->targetWallet->id !== $tx->wallet?->id) {
+            $lines[] = '• Saldo '.($tx->targetWallet->name).': Rp '.number_format($tx->targetWallet->balance, 0, ',', '.');
+        }
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * Parse cross-wallet sales such as "Jual dana 15k masuk ke cash untung 3k"
+     * where one wallet funds the modal/principal and another receives modal + profit.
+     *
+     * @param  Collection<int, Wallet>  $wallets
+     * @param  Collection<int, Category>  $categories
+     * @return array<string, mixed>|null
+     */
+    private function tryParseCrossWalletSale(
+        string $lower,
+        Collection $wallets,
+        Collection $categories,
+        ?Wallet $sourceWallet,
+        ?Wallet $destWallet,
+        ?Wallet $serverWallet
+    ): ?array {
+        $isSaleVerb = (bool) preg_match('/\b(jual|top\s?up|isi\s?saldo|kirim|tarik\s?tunai|gestun)\b/u', $lower);
+        $hasProfitWord = (bool) preg_match('/\b(untung|admin|laba|fee|komisi)\b/u', $lower);
+
+        if (! $isSaleVerb && ! $hasProfitWord) {
+            return null;
+        }
+
+        $w1 = $sourceWallet;
+        $w2 = $destWallet;
+        if ($w1 !== null && $w2 === null && $serverWallet && $w1->id !== $serverWallet->id && $hasProfitWord) {
+            $w2 = $serverWallet;
+        }
+
+        if ($w1 === null || $w2 === null || $w1->id === $w2->id) {
+            return null;
+        }
+
+        $costAmount = 0;
+        $sellAmount = 0;
+
+        if (preg_match('/\b(?:untung|admin|laba|fee|komisi)\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $lower, $feeMatch)) {
+            $fee = $this->parseAmountToken($feeMatch[1], $feeMatch[2] ?? '');
+            $withoutFee = trim((string) preg_replace('/\b(?:untung|admin|laba|fee|komisi)\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/u', '', $lower, 1));
+            $principal = $this->extractSingleAmount($withoutFee);
+
+            if ($principal > 0 && $fee >= 0) {
+                $costAmount = $principal;
+                $sellAmount = $principal + $fee;
+            }
+        } elseif ($isSaleVerb && preg_match_all('/(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $lower, $allNums, PREG_SET_ORDER) && count($allNums) >= 2) {
+            $nums = array_values(array_filter(array_map(
+                fn ($m) => $this->parseAmountToken($m[1], $m[2] ?? ''),
+                $allNums
+            ), fn ($v) => $v >= 500));
+
+            if (count($nums) >= 2 && $nums[1] >= $nums[0]) {
+                $costAmount = $nums[0];
+                $sellAmount = $nums[1];
+            }
+        }
+
+        if ($costAmount <= 0 || $sellAmount <= 0) {
+            return null;
+        }
+
+        // Resolve receiving wallet: prefer whichever wallet immediately follows "masuk ke / masuk / bayar ke / ke"
+        $receiveWallet = $w2;
+        $costWallet = $w1;
+        if (preg_match('/\b(?:masuk(?:\s+ke)?|bayar(?:\s+(?:ke|pakai))?|terima(?:\s+di)?|ke)\s+([a-z0-9]+)/u', $lower, $dirMatch)) {
+            $dirWord = $dirMatch[1];
+            $matchesW1 = $this->walletMatchesTerm($w1, $dirWord);
+            $matchesW2 = $this->walletMatchesTerm($w2, $dirWord);
+            if ($matchesW1 && ! $matchesW2) {
+                $receiveWallet = $w1;
+                $costWallet = $w2;
+            } elseif ($matchesW2 && ! $matchesW1) {
+                $receiveWallet = $w2;
+                $costWallet = $w1;
+            }
+        }
+
+        $matchedCat = $this->matchCategory($lower, $categories->where('scope', 'konter')->whereIn('type', ['sale', 'income']))
+            ?? $categories->firstWhere('type', 'sale');
+
+        $prefix = str_contains($lower, 'tarik') ? 'Tarik Tunai' : 'Jual';
+
+        return [
+            'scope' => 'konter',
+            'type' => 'sale',
+            'title' => "{$prefix} {$costWallet->name} → {$receiveWallet->name}",
+            'amount' => $sellAmount,
+            'cost_amount' => $costAmount,
+            'wallet_id' => $receiveWallet->id,
+            'target_wallet_id' => $costWallet->id,
+            'category_id' => $matchedCat?->id,
+        ];
+    }
+
+    private function walletMatchesTerm(Wallet $wallet, string $term): bool
+    {
+        $needle = trim(mb_strtolower($term));
+        if ($needle === '') {
+            return false;
+        }
+
+        if (mb_strtolower($wallet->name) === $needle) {
+            return true;
+        }
+
+        foreach ($wallet->aliases ?? [] as $alias) {
+            if (mb_strtolower(trim((string) $alias)) === $needle) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

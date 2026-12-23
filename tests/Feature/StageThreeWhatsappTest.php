@@ -224,4 +224,40 @@ class StageThreeWhatsappTest extends TestCase
         $cash->refresh();
         $this->assertSame($startCash, $cash->balance);
     }
+
+    public function test_cross_wallet_konter_sale_deducts_source_and_credits_cash_with_profit(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
+        $dana = Wallet::where('user_id', $user->id)->where('name', 'DANA & GoPay')->firstOrFail();
+
+        $startCash = $cash->balance;
+        $startDana = $dana->balance;
+
+        $res = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'Jual dana 15k masuk ke cash untung 3k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $cash->refresh();
+        $dana->refresh();
+
+        $this->assertSame($startCash + 18000, $cash->balance);
+        $this->assertSame($startDana - 15000, $dana->balance);
+
+        $tx = Transaction::findOrFail($res->json('transaction_id'));
+        $this->assertSame('konter', $tx->scope);
+        $this->assertSame('sale', $tx->type);
+        $this->assertSame(18000, $tx->amount);
+        $this->assertSame(15000, $tx->cost_amount);
+        $this->assertSame(3000, $tx->profitAmount());
+        $this->assertStringContainsString('Saldo Cash / Laci Konter', (string) $res->json('reply'));
+        $this->assertStringContainsString('Saldo DANA & GoPay', (string) $res->json('reply'));
+    }
 }

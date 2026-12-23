@@ -83,7 +83,10 @@ Analisis pesan user (dan foto struk jika ada), lalu kembalikan HANYA JSON valid 
   "target_wallet_id": integer atau null (wajib untuk "transfer"; opsional dompet server untuk "sale"),
   "category_id": integer atau null dari daftar kategori di bawah
 }
-Catatan pembeda ruang: bayar listrik rumah/makan/belanja pribadi => scope "pribadi" & type "expense"; penjualan pulsa/token ke pelanggan => scope "konter" & type "sale".
+Catatan pembeda ruang & saldo:
+- Bayar listrik rumah/makan/belanja pribadi => scope "pribadi", type "expense".
+- Penjualan pulsa/token dari server => scope "konter", type "sale", wallet_id = dompet penerima bayar, target_wallet_id = dompet server modal.
+- Jual saldo e-wallet/bank ke pelanggan atau tarik tunai (misal "jual dana 15k masuk ke cash untung 3k" atau "pelanggan isi dana 15rb bayar tunai 18rb") => scope "konter", type "sale", wallet_id = dompet PENERIMA uang (misal Cash), target_wallet_id = dompet ASAL MODAL yang berkurang (misal DANA), amount = 18000 (total diterima), cost_amount = 15000 (modal keluar).
 
 2. Jika pesan adalah PERTANYAAN TENTANG LAPORAN/DATA KEUANGAN atau OBROLAN/PERTANYAAN UMUM (seperti bertanya ke Gemini):
 {

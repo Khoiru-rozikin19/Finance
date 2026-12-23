@@ -437,7 +437,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (scopeSelect && !preserveTarget) scopeSelect.value = 'konter';
             if (walletLabel) walletLabel.textContent = 'Dompet Bayar Pelanggan (Cash / DANA / BCA)';
             if (targetWrap) targetWrap.hidden = false;
-            if (targetLabel) targetLabel.textContent = 'Potong Modal dari Dompet Server (opsional)';
+            if (targetLabel) targetLabel.textContent = 'Potong Modal dari Dompet (Server / DANA / Bank)';
             if (targetSelect) {
                 targetSelect.required = false;
                 if (!preserveTarget && targetSelect.dataset.defaultServer) {
