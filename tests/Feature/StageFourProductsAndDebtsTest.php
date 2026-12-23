@@ -668,4 +668,60 @@ TXT;
         $this->assertDatabaseHas('products', ['id' => $p2->id]);
         $this->assertDatabaseMissing('products', ['id' => $p3->id]);
     }
+
+    public function test_ai_tools_can_update_product_sell_price_custom_code_and_bulk_markup(): void
+    {
+        ['user' => $user] = $this->seedDemo();
+
+        $prod = Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'S15',
+            'custom_code' => 'T15',
+            'category_group' => 'Telkomsel',
+            'name' => 'Telkomsel 15.000',
+            'cost_price' => 14875,
+            'sell_price' => 17000,
+        ]);
+        $ax = Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'A5',
+            'category_group' => 'Axis',
+            'name' => 'Axis 5.000',
+            'cost_price' => 5859,
+        ]);
+
+        $tools = app(AiDatabaseToolsService::class);
+
+        // Blocked in read-only chat mode
+        $blocked = $tools->execute($user, 'update_product', [
+            'product_code' => 't15',
+            'sell_price' => 18000,
+        ], allowWrites: false);
+        $this->assertFalse($blocked['ok']);
+
+        // Allowed in finance write mode: update sell_price & custom_code
+        $res = $tools->execute($user, 'update_product', [
+            'product_code' => 't15',
+            'sell_price' => 18000,
+            'custom_code' => 'tsel15',
+        ], allowWrites: true);
+
+        $this->assertTrue($res['ok']);
+        $this->assertSame(18000, $res['sell_price']);
+        $this->assertSame('TSEL15', $res['custom_code']);
+        $this->assertSame(3125, $res['margin']);
+
+        // Bulk update category via AI tool
+        $bulkRes = $tools->execute($user, 'bulk_update_product_prices', [
+            'category_group' => 'axis',
+            'markup_amount' => 2000,
+            'round_to' => 500,
+            'only_unpriced' => true,
+        ], allowWrites: true);
+
+        $this->assertTrue($bulkRes['ok']);
+        $this->assertSame('Axis', $bulkRes['category_group']);
+        $this->assertSame(1, $bulkRes['updated_count']);
+        $this->assertSame(8000, $ax->fresh()->sell_price);
+    }
 }

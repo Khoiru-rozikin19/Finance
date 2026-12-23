@@ -234,6 +234,35 @@ class AiDatabaseToolsService
                 ],
             ],
             [
+                'name' => 'update_product',
+                'description' => 'Ubah harga jual, harga modal, kode singkat custom, atau nama produk di katalog daftar harga konter.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'product_code' => ['type' => 'STRING', 'description' => 'Kode server atau kode custom produk saat ini (cari dulu via search_products jika belum pasti).'],
+                        'sell_price' => ['type' => 'INTEGER', 'description' => 'Harga jual baru dalam rupiah (opsional, >= 0).'],
+                        'cost_price' => ['type' => 'INTEGER', 'description' => 'Harga modal baru dalam rupiah (opsional).'],
+                        'custom_code' => ['type' => 'STRING', 'description' => 'Kode singkat custom baru (opsional, huruf/angka tanpa spasi, kirim "-" untuk hapus kode custom).'],
+                        'name' => ['type' => 'STRING', 'description' => 'Nama produk baru (opsional).'],
+                    ],
+                    'required' => ['product_code'],
+                ],
+            ],
+            [
+                'name' => 'bulk_update_product_prices',
+                'description' => 'Atur harga jual massal untuk satu kategori produk (atau semua kategori) dengan menambah margin keuntungan di atas harga modal dan pembulatan opsional.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'category_group' => ['type' => 'STRING', 'description' => 'Nama kategori operator (misal Axis, Telkomsel, Indosat) atau "__ALL__" untuk semua kategori.'],
+                        'markup_amount' => ['type' => 'INTEGER', 'description' => 'Tambahan laba di atas harga modal dalam rupiah (misal 2000).'],
+                        'round_to' => ['type' => 'INTEGER', 'description' => 'Pembulatan ke atas: 0 (tanpa), 500, atau 1000 (default 500).'],
+                        'only_unpriced' => ['type' => 'BOOLEAN', 'description' => 'True = hanya produk yang harga jualnya masih kosong; false = timpa semua harga jual di kategori tersebut (default false saat user minta ubah/naikkan semua di kategori).'],
+                    ],
+                    'required' => ['category_group', 'markup_amount'],
+                ],
+            ],
+            [
                 'name' => 'adjust_wallet_balance',
                 'description' => 'Opname / sesuaikan saldo suatu dompet ke nominal fisik nyata saat ini dan catat selisihnya.',
                 'parameters' => [
@@ -305,6 +334,8 @@ class AiDatabaseToolsService
             'delete_transaction',
             'delete_debt',
             'reset_financial_data',
+            'update_product',
+            'bulk_update_product_prices',
             'adjust_wallet_balance',
             'manage_wallet',
             'manage_category_or_budget',
@@ -332,6 +363,8 @@ class AiDatabaseToolsService
                 'delete_transaction' => $this->toolDeleteTransaction($user, (int) ($args['transaction_id'] ?? 0)),
                 'delete_debt' => $this->toolDeleteDebt($user, (int) ($args['debt_id'] ?? 0)),
                 'reset_financial_data' => $this->toolResetFinancialData($user, $args),
+                'update_product' => $this->toolUpdateProduct($user, $args),
+                'bulk_update_product_prices' => $this->toolBulkUpdateProductPrices($user, $args),
                 'adjust_wallet_balance' => $this->toolAdjustWalletBalance($user, $args),
                 'manage_wallet' => $this->toolManageWallet($user, $args),
                 'manage_category_or_budget' => $this->toolManageCategoryOrBudget($user, $args),
@@ -934,6 +967,138 @@ class AiDatabaseToolsService
                 'wallets' => $updatedWallets,
             ];
         });
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolUpdateProduct(User $user, array $args): array
+    {
+        $code = trim((string) ($args['product_code'] ?? ''));
+        $product = $code !== '' ? $this->products->findByCode($user, $code) : null;
+
+        if (! $product) {
+            return ['ok' => false, 'error' => "Produk dengan kode \"{$code}\" tidak ditemukan. Cek dulu via search_products."];
+        }
+
+        $updates = [];
+
+        if (array_key_exists('sell_price', $args) && $args['sell_price'] !== null) {
+            $sellPrice = (int) $args['sell_price'];
+            if ($sellPrice < 0) {
+                return ['ok' => false, 'error' => 'Harga jual tidak boleh negatif.'];
+            }
+            $updates['sell_price'] = $sellPrice;
+        }
+
+        if (array_key_exists('cost_price', $args) && $args['cost_price'] !== null) {
+            $updates['cost_price'] = (int) $args['cost_price'];
+        }
+
+        if (array_key_exists('name', $args) && trim((string) $args['name']) !== '') {
+            $updates['name'] = trim((string) $args['name']);
+        }
+
+        if (array_key_exists('custom_code', $args)) {
+            $rawCustom = trim((string) $args['custom_code']);
+            if ($rawCustom === '' || $rawCustom === '-') {
+                $updates['custom_code'] = null;
+            } else {
+                if (! preg_match('/^[A-Za-z0-9._-]+$/', $rawCustom)) {
+                    return ['ok' => false, 'error' => 'Kode custom hanya boleh huruf, angka, titik, garis bawah, atau strip (tanpa spasi).'];
+                }
+                $upperCustom = mb_strtoupper($rawCustom);
+                $exists = Product::where('user_id', $user->id)
+                    ->where('id', '!=', $product->id)
+                    ->whereRaw('LOWER(custom_code) = ?', [mb_strtolower($upperCustom)])
+                    ->exists();
+                if ($exists) {
+                    return ['ok' => false, 'error' => "Kode singkat \"{$upperCustom}\" sudah dipakai produk lain."];
+                }
+                $updates['custom_code'] = $upperCustom;
+            }
+        }
+
+        if ($updates === []) {
+            return ['ok' => false, 'error' => 'Tidak ada perubahan yang dikirim (isi sell_price, cost_price, custom_code, atau name).'];
+        }
+
+        $product->update($updates);
+        $fresh = $product->fresh() ?? $product;
+
+        return [
+            'ok' => true,
+            'product_id' => $fresh->id,
+            'server_code' => $fresh->server_code,
+            'custom_code' => $fresh->custom_code,
+            'active_code' => $fresh->activeCode(),
+            'name' => $fresh->name,
+            'cost_price' => $fresh->cost_price,
+            'sell_price' => $fresh->sell_price,
+            'margin' => $fresh->marginAmount(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolBulkUpdateProductPrices(User $user, array $args): array
+    {
+        $category = trim((string) ($args['category_group'] ?? ''));
+        if ($category === '') {
+            return ['ok' => false, 'error' => 'Kategori produk wajib disebutkan (atau "__ALL__" untuk semua kategori).'];
+        }
+
+        $markup = max(0, (int) ($args['markup_amount'] ?? 0));
+        $roundTo = in_array((int) ($args['round_to'] ?? 500), [0, 500, 1000], true) ? (int) ($args['round_to'] ?? 500) : 500;
+        $onlyUnpriced = (bool) ($args['only_unpriced'] ?? false);
+
+        $query = Product::where('user_id', $user->id)->where('cost_price', '>', 0);
+
+        if ($category !== '__ALL__') {
+            $matchedCategory = Product::where('user_id', $user->id)
+                ->whereNotNull('category_group')
+                ->whereRaw('LOWER(category_group) = ?', [mb_strtolower($category)])
+                ->value('category_group');
+
+            if ($matchedCategory === null) {
+                $matchedCategory = Product::where('user_id', $user->id)
+                    ->whereNotNull('category_group')
+                    ->where('category_group', 'like', '%'.$category.'%')
+                    ->value('category_group');
+            }
+
+            if ($matchedCategory === null) {
+                return ['ok' => false, 'error' => "Kategori \"{$category}\" tidak ditemukan di daftar produk."];
+            }
+
+            $category = (string) $matchedCategory;
+            $query->where('category_group', $category);
+        }
+
+        if ($onlyUnpriced) {
+            $query->whereNull('sell_price');
+        }
+
+        $updated = 0;
+        foreach ($query->get(['id', 'cost_price']) as $item) {
+            $rawSell = (int) $item->cost_price + $markup;
+            if ($roundTo > 0) {
+                $rawSell = (int) (ceil($rawSell / $roundTo) * $roundTo);
+            }
+            Product::whereKey($item->id)->update(['sell_price' => $rawSell]);
+            $updated++;
+        }
+
+        return [
+            'ok' => true,
+            'category_group' => $category === '__ALL__' ? 'Semua Kategori' : $category,
+            'updated_count' => $updated,
+            'markup_amount' => $markup,
+            'round_to' => $roundTo,
+        ];
     }
 
     /**
