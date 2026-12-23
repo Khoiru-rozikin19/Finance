@@ -119,12 +119,52 @@
         </div>
     </div>
 
+    <!-- Selection Action Toolbar (uses HTML5 form="products-selected-delete-form" to avoid nested forms) -->
+    @if ($products->isNotEmpty())
+        <form
+            id="products-selected-delete-form"
+            method="POST"
+            action="{{ route('products.bulkDestroy', request()->only(['q', 'category', 'price_status'])) }}"
+            class="rounded-2xl p-3 border border-[var(--outline-variant)] flex flex-wrap items-center justify-between gap-2 text-xs"
+            style="background-color: var(--surface-low);"
+            onsubmit="return confirm('Hapus semua produk yang dicentang?')"
+        >
+            @csrf
+            @method('DELETE')
+            <div class="flex items-center gap-2">
+                <span class="font-semibold">
+                    <span id="products-selected-count" class="font-mono-num font-bold" style="color: var(--primary);">0</span> produk dicentang
+                </span>
+                <span class="text-muted hidden sm:inline">(centang produk di tabel di bawah lalu klik Hapus Terpilih)</span>
+            </div>
+            <div class="flex items-center gap-2">
+                <button id="products-clear-select-btn" type="button" hidden class="m3-chip min-h-8 px-3 text-[11px]">Batal Pilih</button>
+                <button
+                    id="products-delete-selected-btn"
+                    type="submit"
+                    disabled
+                    class="m3-chip min-h-8 px-3.5 text-[11px] font-semibold text-rose-700 dark:text-rose-400 border-rose-500/30 disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                    🗑️ Hapus Terpilih
+                </button>
+            </div>
+        </form>
+    @endif
+
     <!-- Products Semantic Table -->
     <div tabindex="0" role="region" aria-label="Tabel daftar harga produk konter" class="table-wrapper">
         <table class="tx-table">
             <caption class="visually-hidden">Daftar kode server, kode custom, nama produk, harga modal, harga jual, dan margin</caption>
             <thead>
                 <tr>
+                    <th scope="col" class="w-10 text-center">
+                        <input
+                            id="products-select-all"
+                            type="checkbox"
+                            aria-label="Pilih semua produk di halaman ini"
+                            class="w-4 h-4 accent-[var(--primary)] cursor-pointer align-middle"
+                        >
+                    </th>
                     <th scope="col">Kode Server &amp; Custom</th>
                     <th scope="col">Nama Produk &amp; Kategori</th>
                     <th scope="col">Harga Modal</th>
@@ -139,6 +179,17 @@
                         $margin = $prod->marginAmount();
                     @endphp
                     <tr>
+                        <td class="text-center">
+                            <input
+                                type="checkbox"
+                                name="product_ids[]"
+                                value="{{ $prod->id }}"
+                                form="products-selected-delete-form"
+                                data-product-checkbox
+                                aria-label="Pilih produk {{ $prod->activeCode() }} ({{ $prod->name }})"
+                                class="w-4 h-4 accent-[var(--primary)] cursor-pointer align-middle"
+                            >
+                        </td>
                         <th scope="row">
                             <div class="flex flex-wrap items-center gap-1.5">
                                 @if ($prod->custom_code)
@@ -198,7 +249,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="6" class="text-center py-10 text-xs text-muted space-y-2">
+                        <td colspan="7" class="text-center py-10 text-xs text-muted space-y-2">
                             <div>Belum ada produk di database (atau kata kunci pencarian tidak cocok).</div>
                             <div>Klik tombol <strong>Impor PDF Daftar Harga</strong> di atas untuk mengunggah file daftar harga OrderKuota.</div>
                         </td>

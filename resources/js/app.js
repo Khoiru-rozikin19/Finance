@@ -628,6 +628,48 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    // Bulk Product Row Checkboxes (/products)
+    const selectAllProducts = document.getElementById('products-select-all');
+    const productCheckboxes = Array.from(document.querySelectorAll('[data-product-checkbox]'));
+    const selectedCountEl = document.getElementById('products-selected-count');
+    const deleteSelectedBtn = document.getElementById('products-delete-selected-btn');
+    const clearSelectBtn = document.getElementById('products-clear-select-btn');
+
+    if (productCheckboxes.length > 0 && selectedCountEl && deleteSelectedBtn) {
+        const syncProductSelectionUi = () => {
+            const checkedCount = productCheckboxes.filter((cb) => cb.checked).length;
+            selectedCountEl.textContent = String(checkedCount);
+            deleteSelectedBtn.disabled = checkedCount === 0;
+            if (clearSelectBtn) {
+                clearSelectBtn.hidden = checkedCount === 0;
+            }
+            if (selectAllProducts) {
+                selectAllProducts.checked = checkedCount > 0 && checkedCount === productCheckboxes.length;
+                selectAllProducts.indeterminate = checkedCount > 0 && checkedCount < productCheckboxes.length;
+            }
+        };
+
+        selectAllProducts?.addEventListener('change', () => {
+            productCheckboxes.forEach((cb) => {
+                cb.checked = Boolean(selectAllProducts.checked);
+            });
+            syncProductSelectionUi();
+        });
+
+        productCheckboxes.forEach((cb) => {
+            cb.addEventListener('change', syncProductSelectionUi);
+        });
+
+        clearSelectBtn?.addEventListener('click', () => {
+            productCheckboxes.forEach((cb) => {
+                cb.checked = false;
+            });
+            syncProductSelectionUi();
+        });
+
+        syncProductSelectionUi();
+    }
+
     // Populate & Open Edit Product / Pay Debt Modals
     document.querySelectorAll('[data-edit-product]').forEach((btn) => {
         btn.addEventListener('click', () => {

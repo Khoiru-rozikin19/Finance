@@ -250,12 +250,27 @@ class ProductController extends Controller
     public function bulkDestroy(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'target_category' => ['required', 'string', 'max:120'],
+            'product_ids' => ['nullable', 'array', 'min:1'],
+            'product_ids.*' => ['integer'],
+            'target_category' => ['required_without:product_ids', 'nullable', 'string', 'max:120'],
             'preserve_custom' => ['nullable', 'boolean'],
+        ], [
+            'product_ids.min' => 'Centang minimal 1 produk yang ingin dihapus.',
+            'target_category.required_without' => 'Pilih kategori atau centang produk yang ingin dihapus.',
         ]);
 
+        if (! empty($validated['product_ids'])) {
+            $deleted = Product::where('user_id', $request->user()->id)
+                ->whereIn('id', $validated['product_ids'])
+                ->delete();
+
+            return redirect()
+                ->route('products.index', $request->only(['q', 'category', 'price_status']))
+                ->with('status_product', "Berhasil menghapus {$deleted} produk yang dipilih. Riwayat transaksi lama tetap aman.");
+        }
+
         $query = Product::where('user_id', $request->user()->id);
-        $target = $validated['target_category'];
+        $target = (string) $validated['target_category'];
 
         if ($target !== '__ALL__') {
             $query->where('category_group', $target);

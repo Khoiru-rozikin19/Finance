@@ -643,4 +643,29 @@ TXT;
         $this->assertDatabaseHas('transactions', ['id' => $tx->id, 'amount' => 17000, 'cost_amount' => 14875]);
         $this->assertNull($tx->fresh()->product_id);
     }
+
+    public function test_checkbox_selected_products_can_be_deleted_individually_and_renders_html5_form_checkboxes(): void
+    {
+        ['user' => $user] = $this->seedDemo();
+
+        $p1 = Product::create(['user_id' => $user->id, 'server_code' => 'C1', 'category_group' => 'Axis', 'name' => 'Produk C1', 'cost_price' => 5000]);
+        $p2 = Product::create(['user_id' => $user->id, 'server_code' => 'C2', 'category_group' => 'Axis', 'name' => 'Produk C2', 'cost_price' => 6000]);
+        $p3 = Product::create(['user_id' => $user->id, 'server_code' => 'C3', 'category_group' => 'Axis', 'name' => 'Produk C3', 'cost_price' => 7000]);
+
+        $this->actingAs($user)
+            ->get(route('products.index'))
+            ->assertOk()
+            ->assertSee('form="products-selected-delete-form"', false)
+            ->assertSee('name="product_ids[]"', false);
+
+        $this->actingAs($user)
+            ->delete(route('products.bulkDestroy'), [
+                'product_ids' => [$p1->id, $p3->id],
+            ])
+            ->assertRedirect(route('products.index'));
+
+        $this->assertDatabaseMissing('products', ['id' => $p1->id]);
+        $this->assertDatabaseHas('products', ['id' => $p2->id]);
+        $this->assertDatabaseMissing('products', ['id' => $p3->id]);
+    }
 }
