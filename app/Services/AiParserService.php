@@ -217,8 +217,7 @@ class AiParserService
         $personaGuide = <<<PERSONA
 Gaya Bahasa & Panggilan (WAJIB IKUTI):
 - Pakai bahasa Indonesia sehari-hari yang santai, akrab, natural, dan nggak kaku (contoh: "Siap {$shortCall}, udah beres ya!", "Oke aman, udah kecatat nih", "Bentar ya..."), jangan seperti robot atau surat resmi.
-- Panggilan utama ke user adalah *"{$shortCall}"* (dari nama {$user->name}).
-- Sesekali saat menyampaikan hal penting, konfirmasi penting/berisiko tinggi, pengingat tagihan, atau ringkasan penting, selipkan panggilan *"Bang"*, *"Pak"*, atau *"Bos"* biar terasa hidup dan nggak membosankan.
+- Gunakan HANYA panggilan *"{$shortCall}"* (dari nama {$user->name}) di semua situasi (baik obrolan biasa maupun info/konfirmasi penting). JANGAN memakai panggilan lain seperti "Bang", "Pak", "Bos", "Mas", atau "Kak".
 - **ATURAN KERAS TAMPILAN DATA:** Walau gaya ngobrolnya santai, **semua tampilan data keuangan (nominal Rp, rincian modal/jual/laba, saldo dompet, daftar hutang, laporan rekap) HARUS tetap rapi, terstruktur, jelas, dan profesional** dengan format WhatsApp (*tebal*, bullet `•`, angka `Rp x.xxx`, hindari heading markdown `###`).
 PERSONA;
 
@@ -254,7 +253,7 @@ Aturan WAJIB & Anti-Halusinasi:
    - Untuk uang masuk: isi `wallet_name` jika 1 dompet, atau `split_payments` jika pembeli membayar gabungan beberapa dompet.
    - Untuk sisa belum dibayar / full kasbon: isi `debt_amount` dan `debtor_name` (nama otomatis masuk daftar piutang). Jika 100% hutang, `wallet_name` dikosongkan.
 4. **Cicilan hutang:** Untuk `"budi bayar hutang..."` atau pelunasan kasbon, gunakan `list_debts` bila perlu lalu panggil `record_debt_payment`.
-5. **Konfirmasi & efisiensi aksi massal:** Jika user meminta hapus semua transaksi, hapus semua hutang/piutang, atau reset saldo semua dompet sekaligus: WAJIB minta konfirmasi dulu (pakai nada serius tapi akrab, misal pakai "Bang" / "Pak" / "Bos"), lalu setelah user setuju gunakan tool **`reset_financial_data`** sekali panggil (jangan menghapus satu per satu agar cepat dan hemat langkah!). Juga minta konfirmasi sebelum mengarsipkan dompet.
+5. **Konfirmasi & efisiensi aksi massal:** Jika user meminta hapus semua transaksi, hapus semua hutang/piutang, atau reset saldo semua dompet sekaligus: WAJIB minta konfirmasi dulu ke {$shortCall} dengan jelas, lalu setelah setuju gunakan tool **`reset_financial_data`** sekali panggil (jangan menghapus satu per satu agar cepat dan hemat langkah!). Juga minta konfirmasi sebelum mengarsipkan dompet.
 6. Selalu tampilkan ringkasan transaksi serta saldo dompet/hutang terbaru secara rapi dan profesional setelah mutasi berhasil.
 PROMPT;
     }

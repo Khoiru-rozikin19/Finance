@@ -497,7 +497,7 @@ TXT;
         Http::assertSent(function ($request) {
             $sys = (string) data_get($request->data(), 'system_instruction.parts.0.text', '');
 
-            return str_contains($sys, 'Kin') && str_contains($sys, 'Bang') && str_contains($sys, 'Bos');
+            return str_contains($sys, 'Kin') && str_contains($sys, 'JANGAN memakai panggilan lain');
         });
 
         $this->assertSame('processed', $res['status']);
