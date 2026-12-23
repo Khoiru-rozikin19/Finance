@@ -74,12 +74,24 @@
                                 </svg>
                                 <span class="hide-when-collapsed">Dompet Bersama</span>
                             </a>
+                            <a href="{{ route('debts.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('debts.*') ? 'page' : 'false' }}">
+                                <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                </svg>
+                                <span class="hide-when-collapsed">Hutang &amp; Piutang</span>
+                            </a>
                         </div>
                     </div>
 
                     <div>
                         <div class="hide-when-collapsed m3-nav-label">Kontrol &amp; Otomasi</div>
                         <div class="space-y-1">
+                            <a href="{{ route('products.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('products.*') ? 'page' : 'false' }}">
+                                <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/>
+                                </svg>
+                                <span class="hide-when-collapsed">Produk &amp; Harga</span>
+                            </a>
                             <a href="{{ route('categories.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('categories.*', 'budgets.*') ? 'page' : 'false' }}">
                                 <svg class="w-[18px] h-[18px] shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z"/>
@@ -259,6 +271,8 @@
             <a href="{{ route('dashboard', ['scope' => $activeScope, 'period' => $activePeriod]) }}" class="m3-nav-item" aria-current="{{ request()->routeIs('dashboard*') ? 'page' : 'false' }}">Dashboard</a>
             <a href="{{ route('transactions.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('transactions.*') ? 'page' : 'false' }}">Riwayat Transaksi</a>
             <a href="{{ route('wallets.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('wallets.*') ? 'page' : 'false' }}">Dompet Bersama</a>
+            <a href="{{ route('debts.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('debts.*') ? 'page' : 'false' }}">Hutang &amp; Piutang</a>
+            <a href="{{ route('products.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('products.*') ? 'page' : 'false' }}">Produk &amp; Harga</a>
             <a href="{{ route('categories.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('categories.*', 'budgets.*') ? 'page' : 'false' }}">Kategori &amp; Anggaran</a>
             <a href="{{ route('whatsapp.index') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('whatsapp.*') ? 'page' : 'false' }}">Bot WhatsApp &amp; AI</a>
             <a href="{{ route('settings.edit') }}" class="m3-nav-item" aria-current="{{ request()->routeIs('settings.*') ? 'page' : 'false' }}">Profil &amp; Pengaturan</a>

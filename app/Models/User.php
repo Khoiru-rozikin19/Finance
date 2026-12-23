@@ -61,4 +61,14 @@ class User extends Authenticatable
     {
         return $this->hasMany(WaLog::class);
     }
+
+    public function products(): HasMany
+    {
+        return $this->hasMany(Product::class)->orderBy('category_group')->orderBy('server_code');
+    }
+
+    public function debts(): HasMany
+    {
+        return $this->hasMany(Debt::class);
+    }
 }

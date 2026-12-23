@@ -1,0 +1,420 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Debt;
+use App\Models\Product;
+use App\Models\Transaction;
+use App\Models\User;
+use App\Models\Wallet;
+use App\Services\AiDatabaseToolsService;
+use App\Services\ProductImportService;
+use App\Services\WhatsappBotService;
+use Database\Seeders\DatabaseSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
+class StageFourProductsAndDebtsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function seedDemo(): array
+    {
+        $this->seed(DatabaseSeeder::class);
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+
+        return [
+            'user' => $user,
+            'bca' => $user->wallets()->where('name', 'Bank BCA')->firstOrFail(),
+            'dana' => $user->wallets()->where('name', 'DANA & GoPay')->firstOrFail(),
+            'cash' => $user->wallets()->where('name', 'Cash / Laci Konter')->firstOrFail(),
+            'server' => $user->wallets()->where('is_server_balance', true)->firstOrFail(),
+        ];
+    }
+
+    public function test_pdf_text_parser_handles_categories_negative_cashback_and_merged_codes(): void
+    {
+        $sample = <<<'TXT'
+  Daftar Harga
+Axis
+A5	Axis 5.000	Rp 5.859
+Telkomsel
+S15	Telkomsel 15.000	Rp 14.875
+UMR68Kuota Umroh 68GB Arab 17 Hari	Rp 514.500
+UVTJSR4228(Zona 1) Act Vocer 12GB 28 Hari	Rp 96.800
+TDKS8H30V8,5GB + 100 Mnt + VIU 30 Hari	Rp 60.250
+Tagihan PLN
+BPLA4500	Bayar Tagihan Listrik	Rp -2.500
+CPLA	Cek Tagihan Listrik	Rp 0
+Powered by TCPDF (www.tcpdf.org)
+TXT;
+
+        $importer = app(ProductImportService::class);
+        [$rows, $skipped] = $importer->parsePdfText($sample);
+
+        $this->assertSame(0, $skipped);
+        $this->assertCount(7, $rows);
+
+        $byCode = collect($rows)->keyBy('server_code');
+        $this->assertSame('Axis', $byCode['A5']['category_group']);
+        $this->assertSame(5859, $byCode['A5']['cost_price']);
+        $this->assertSame('Telkomsel', $byCode['S15']['category_group']);
+        $this->assertSame(14875, $byCode['S15']['cost_price']);
+        $this->assertSame(514500, $byCode['UMR68']['cost_price']);
+        $this->assertSame(96800, $byCode['UVTJSR4228']['cost_price']);
+        $this->assertSame(60250, $byCode['TDKS8H30V']['cost_price']);
+        $this->assertSame(-2500, $byCode['BPLA4500']['cost_price']);
+        $this->assertSame(0, $byCode['CPLA']['cost_price']);
+    }
+
+    public function test_user_can_search_edit_custom_code_and_bulk_markup_products(): void
+    {
+        ['user' => $user] = $this->seedDemo();
+
+        $p1 = Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'S15',
+            'category_group' => 'Telkomsel',
+            'name' => 'Telkomsel 15.000',
+            'cost_price' => 14875,
+        ]);
+        $p2 = Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'A5',
+            'category_group' => 'Axis',
+            'name' => 'Axis 5.000',
+            'cost_price' => 5859,
+        ]);
+
+        // Edit S15 -> custom code T15 & sell_price 17000
+        $this->actingAs($user)
+            ->put(route('products.update', $p1), [
+                'custom_code' => 't15',
+                'category_group' => 'Telkomsel',
+                'name' => 'Telkomsel 15.000',
+                'cost_price' => 14875,
+                'sell_price' => 17000,
+            ])
+            ->assertRedirect();
+
+        $p1->refresh();
+        $this->assertSame('T15', $p1->custom_code);
+        $this->assertSame(17000, $p1->sell_price);
+
+        // Bulk markup Axis +2000 rounded up to nearest 500 -> ceil((5859+2000)/500)*500 = 8000
+        $this->actingAs($user)
+            ->post(route('products.bulkMarkup'), [
+                'category_group' => 'Axis',
+                'markup_amount' => 2000,
+                'round_to' => '500',
+                'only_unpriced' => '1',
+            ])
+            ->assertRedirect();
+
+        $p2->refresh();
+        $this->assertSame(8000, $p2->sell_price);
+
+        // Search page & live JSON search
+        $this->actingAs($user)
+            ->get(route('products.index', ['q' => 'T15']))
+            ->assertOk()
+            ->assertSee('Telkomsel 15.000')
+            ->assertDontSee('>A5<', false);
+
+        $this->actingAs($user)
+            ->getJson(route('products.search', ['q' => 't15']))
+            ->assertOk()
+            ->assertJsonPath('products.0.server_code', 'S15')
+            ->assertJsonPath('products.0.sell_price', 17000);
+    }
+
+    public function test_jual_pulsa_modal_masuk_ke_dana_calculates_exact_profit(): void
+    {
+        ['user' => $user, 'dana' => $dana, 'server' => $server] = $this->seedDemo();
+        $initialDana = $dana->balance;
+        $initialServer = $server->balance;
+
+        $bot = app(WhatsappBotService::class);
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'Jual pulsa modal 20500 masuk ke dana 23000');
+
+        $this->assertSame('processed', $res['status']);
+        $tx = $res['transaction'];
+        $this->assertNotNull($tx);
+        $this->assertSame('sale', $tx->type);
+        $this->assertSame(23000, $tx->amount);
+        $this->assertSame(20500, $tx->cost_amount);
+        $this->assertSame(2500, $tx->profitAmount());
+        $this->assertSame($dana->id, $tx->wallet_id);
+        $this->assertSame($server->id, $tx->target_wallet_id);
+
+        $this->assertSame($initialDana + 23000, $dana->fresh()->balance);
+        $this->assertSame($initialServer - 20500, $server->fresh()->balance);
+    }
+
+    public function test_incomplete_jual_modal_hutang_without_sell_price_is_safely_rejected(): void
+    {
+        ['user' => $user, 'server' => $server] = $this->seedDemo();
+        $initialServer = $server->balance;
+
+        $bot = app(WhatsappBotService::class);
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'jual pulsa modal 15200 masuk ke hutang dimas');
+
+        $this->assertSame('failed', $res['status']);
+        $this->assertNull($res['transaction']);
+        $this->assertStringContainsString('harga jual', mb_strtolower($res['reply']));
+        $this->assertSame($initialServer, $server->fresh()->balance);
+        $this->assertSame(0, Debt::where('user_id', $user->id)->count());
+    }
+
+    public function test_product_code_sale_with_auto_created_debtor_dimas_and_separate_dashboard_balance(): void
+    {
+        ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+
+        Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'S15',
+            'custom_code' => 'T15',
+            'category_group' => 'Telkomsel',
+            'name' => 'Telkomsel 15.000',
+            'cost_price' => 14875,
+            'sell_price' => 17000,
+        ]);
+
+        $totalRealBefore = (int) $user->wallets()->where('is_active', true)->sum('balance');
+        $serverBefore = $server->balance;
+        $cashBefore = $cash->balance;
+
+        $bot = app(WhatsappBotService::class);
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'jual t15 hutang dimas');
+
+        $this->assertSame('processed', $res['status']);
+        $tx = $res['transaction'];
+        $this->assertNotNull($tx);
+        $this->assertSame('sale', $tx->type);
+        $this->assertSame(17000, $tx->amount);
+        $this->assertSame(14875, $tx->cost_amount);
+        $this->assertSame(17000, $tx->debt_amount);
+        $this->assertSame(2125, $tx->profitAmount());
+        $this->assertNull($tx->wallet_id);
+
+        // Server decreases by cost; cash does NOT increase because customer hasn't paid!
+        $this->assertSame($serverBefore - 14875, $server->fresh()->balance);
+        $this->assertSame($cashBefore, $cash->fresh()->balance);
+
+        // Debt auto-created for Dimas
+        $debt = Debt::where('user_id', $user->id)->where('normalized_name', 'dimas')->first();
+        $this->assertNotNull($debt);
+        $this->assertSame('Dimas', $debt->debtor_name);
+        $this->assertSame(17000, $debt->remaining_amount);
+        $this->assertSame('unpaid', $debt->status);
+
+        // Dashboard Total Saldo Nyata = totalRealBefore - 14875 (excludes unpaid debt 17000)
+        $this->actingAs($user)
+            ->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('Rp '.number_format($totalRealBefore - 14875, 0, ',', '.'))
+            ->assertSee('Piutang pelanggan (terpisah): Rp 17.000');
+    }
+
+    public function test_multi_wallet_split_payment_plus_debt_and_fifo_repayment(): void
+    {
+        ['user' => $user, 'bca' => $bca, 'dana' => $dana, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+
+        $cashBefore = $cash->balance;
+        $danaBefore = $dana->balance;
+        $bcaBefore = $bca->balance;
+        $serverBefore = $server->balance;
+
+        $bot = app(WhatsappBotService::class);
+
+        // 3 destinations: Cash +15k, DANA +10k, Hutang Dimas +28k (= 53k total jual, modal 50.250)
+        $sale = $bot->handleIncomingMessage(
+            $user,
+            '628111111111',
+            'jual pulsa 50rb modal 50250 jual 53000 bayar cash 15rb dana 10rb sisanya hutang dimas'
+        );
+
+        $this->assertSame('processed', $sale['status']);
+        $tx = $sale['transaction'];
+        $this->assertSame(53000, $tx->amount);
+        $this->assertSame(50250, $tx->cost_amount);
+        $this->assertSame(28000, $tx->debt_amount);
+        $this->assertSame(2750, $tx->profitAmount());
+
+        $this->assertSame($cashBefore + 15000, $cash->fresh()->balance);
+        $this->assertSame($danaBefore + 10000, $dana->fresh()->balance);
+        $this->assertSame($serverBefore - 50250, $server->fresh()->balance);
+
+        // Verify check debt command
+        $cek = $bot->handleIncomingMessage($user, '628111111111', 'cek hutang');
+        $this->assertSame('command', $cek['status']);
+        $this->assertStringContainsString('Dimas', $cek['reply']);
+        $this->assertStringContainsString('28.000', $cek['reply']);
+
+        // Partial then full repayment via WA
+        $pay1 = $bot->handleIncomingMessage($user, '628111111111', 'dimas bayar hutang 10rb ke bca');
+        $this->assertSame('command', $pay1['status']);
+        $this->assertSame($bcaBefore + 10000, $bca->fresh()->balance);
+        $this->assertStringContainsString('18.000', $pay1['reply']);
+
+        $pay2 = $bot->handleIncomingMessage($user, '628111111111', 'dimas bayar hutang 18rb ke bca');
+        $this->assertSame('command', $pay2['status']);
+        $this->assertSame($bcaBefore + 28000, $bca->fresh()->balance);
+        $this->assertStringContainsString('LUNAS', $pay2['reply']);
+
+        $debt = Debt::where('transaction_id', $tx->id)->firstOrFail();
+        $this->assertSame('paid', $debt->status);
+        $this->assertSame(0, $debt->remaining_amount);
+    }
+
+    public function test_web_transaction_form_supports_split_wallet_and_debt_and_reverts_cleanly(): void
+    {
+        ['user' => $user, 'cash' => $cash, 'dana' => $dana, 'server' => $server] = $this->seedDemo();
+
+        $cashBefore = $cash->balance;
+        $danaBefore = $dana->balance;
+        $serverBefore = $server->balance;
+
+        $this->actingAs($user)
+            ->post(route('transactions.store'), [
+                'scope' => 'konter',
+                'type' => 'sale',
+                'title' => 'Pulsa XL 50rb Budi',
+                'wallet_id' => $cash->id,
+                'split_wallet_id' => $dana->id,
+                'split_amount' => 10000,
+                'target_wallet_id' => $server->id,
+                'amount' => 53000,
+                'cost_amount' => 50250,
+                'debt_amount' => 28000,
+                'debtor_name' => 'Budi',
+            ])
+            ->assertRedirect();
+
+        $tx = Transaction::latest('id')->firstOrFail();
+        $this->assertSame(28000, $tx->debt_amount);
+        $this->assertSame($cashBefore + 15000, $cash->fresh()->balance);
+        $this->assertSame($danaBefore + 10000, $dana->fresh()->balance);
+        $this->assertSame($serverBefore - 50250, $server->fresh()->balance);
+
+        $debt = Debt::where('transaction_id', $tx->id)->firstOrFail();
+        $this->assertSame('Budi', $debt->debtor_name);
+
+        // Delete transaction -> all balances revert & debt disappears
+        $this->actingAs($user)
+            ->delete(route('transactions.destroy', $tx))
+            ->assertRedirect();
+
+        $this->assertSame($cashBefore, $cash->fresh()->balance);
+        $this->assertSame($danaBefore, $dana->fresh()->balance);
+        $this->assertSame($serverBefore, $server->fresh()->balance);
+        $this->assertNull(Debt::find($debt->id));
+    }
+
+    public function test_ai_database_tools_support_search_products_and_debts(): void
+    {
+        ['user' => $user, 'bca' => $bca] = $this->seedDemo();
+
+        Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'A5',
+            'custom_code' => 'AX5',
+            'category_group' => 'Axis',
+            'name' => 'Axis 5.000',
+            'cost_price' => 5859,
+            'sell_price' => 8000,
+        ]);
+
+        Debt::create([
+            'user_id' => $user->id,
+            'type' => 'receivable',
+            'debtor_name' => 'Rudi',
+            'normalized_name' => 'rudi',
+            'total_amount' => 20000,
+            'paid_amount' => 0,
+            'remaining_amount' => 20000,
+            'status' => 'unpaid',
+        ]);
+
+        $tools = app(AiDatabaseToolsService::class);
+
+        $searchRes = $tools->execute($user, 'search_products', ['query' => 'ax5'], allowWrites: false);
+        $this->assertTrue($searchRes['ok']);
+        $this->assertSame('A5', $searchRes['products'][0]['server_code']);
+
+        $debtsRes = $tools->execute($user, 'list_debts', ['status' => 'open'], allowWrites: false);
+        $this->assertTrue($debtsRes['ok']);
+        $this->assertSame(20000, $debtsRes['total_receivable_open']);
+
+        // Blocked in read-only mode
+        $blocked = $tools->execute($user, 'record_debt_payment', ['debtor_name' => 'Rudi', 'amount' => 10000], allowWrites: false);
+        $this->assertFalse($blocked['ok']);
+
+        // Allowed in write mode
+        $bcaBefore = $bca->balance;
+        $paid = $tools->execute($user, 'record_debt_payment', [
+            'debtor_name' => 'Rudi',
+            'amount' => 20000,
+            'wallet_name' => 'bca',
+        ], allowWrites: true);
+
+        $this->assertTrue($paid['ok']);
+        $this->assertSame(0, $paid['remaining_after']);
+        $this->assertSame($bcaBefore + 20000, $bca->fresh()->balance);
+    }
+
+    public function test_tarik_tunai_from_cash_to_bca_with_admin_fee_calculates_exact_profit(): void
+    {
+        ['user' => $user, 'bca' => $bca, 'cash' => $cash] = $this->seedDemo();
+
+        $cashBefore = $cash->balance;
+        $bcaBefore = $bca->balance;
+
+        $bot = app(WhatsappBotService::class);
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'Tarik tunai 50rb dari cash ke bca admin 5rb');
+
+        $this->assertSame('processed', $res['status']);
+        $tx = $res['transaction'];
+        $this->assertSame('sale', $tx->type);
+        $this->assertSame(50000, $tx->cost_amount);
+        $this->assertSame(55000, $tx->amount);
+        $this->assertSame(5000, $tx->profitAmount());
+        $this->assertSame($cashBefore - 50000, $cash->fresh()->balance);
+        $this->assertSame($bcaBefore + 55000, $bca->fresh()->balance);
+    }
+
+    public function test_debts_web_crud_and_partial_payment_updates_wallet_balance(): void
+    {
+        ['user' => $user, 'cash' => $cash] = $this->seedDemo();
+        $cashBefore = $cash->balance;
+
+        $this->actingAs($user)
+            ->get(route('debts.index'))
+            ->assertOk();
+
+        $this->actingAs($user)
+            ->post(route('debts.store'), [
+                'type' => 'receivable',
+                'debtor_name' => 'Andi Konter',
+                'total_amount' => 30000,
+                'notes' => 'Kasbon voucher data',
+            ])
+            ->assertRedirect();
+
+        $debt = Debt::where('debtor_name', 'Andi Konter')->firstOrFail();
+        $this->assertSame(30000, $debt->remaining_amount);
+
+        $this->actingAs($user)
+            ->post(route('debts.pay', $debt), [
+                'amount' => 15000,
+                'wallet_id' => $cash->id,
+                'notes' => 'Cicilan pertama',
+            ])
+            ->assertRedirect();
+
+        $debt->refresh();
+        $this->assertSame('partial', $debt->status);
+        $this->assertSame(15000, $debt->remaining_amount);
+        $this->assertSame($cashBefore + 15000, $cash->fresh()->balance);
+    }
+}

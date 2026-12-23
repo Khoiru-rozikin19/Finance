@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\Budget;
 use App\Models\Category;
+use App\Models\Debt;
+use App\Models\Product;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Models\Wallet;
@@ -18,6 +20,8 @@ class AiDatabaseToolsService
 
     public function __construct(
         private readonly LedgerService $ledger,
+        private readonly DebtService $debts,
+        private readonly ProductImportService $products,
     ) {}
 
     public function resetTurnTracking(): void
@@ -93,6 +97,29 @@ class AiDatabaseToolsService
                     ],
                 ],
             ],
+            [
+                'name' => 'search_products',
+                'description' => 'Cari daftar produk pulsa/kuota/PPOB berdasarkan kode server, custom_code, nama produk, atau kategori untuk cek harga modal & harga jual.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'query' => ['type' => 'STRING', 'description' => 'Kata kunci kode atau nama produk (misal S15, t15, Axis, Token PLN).'],
+                        'limit' => ['type' => 'INTEGER', 'description' => 'Maksimal hasil (default 15, maks 30).'],
+                    ],
+                    'required' => ['query'],
+                ],
+            ],
+            [
+                'name' => 'list_debts',
+                'description' => 'Ambil daftar piutang pelanggan & hutang aktif (belum lunas atau lunas) beserta sisa tagihan.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'status' => ['type' => 'STRING', 'description' => 'open (belum lunas + cicil, default), paid, atau all.'],
+                        'debtor_name' => ['type' => 'STRING', 'description' => 'Filter nama penghutang tertentu (opsional).'],
+                    ],
+                ],
+            ],
         ];
 
         if (! $allowWrites) {
@@ -102,22 +129,51 @@ class AiDatabaseToolsService
         $writeTools = [
             [
                 'name' => 'create_transaction',
-                'description' => 'Catat transaksi baru ke database dan perbarui saldo dompet secara otomatis.',
+                'description' => 'Catat transaksi baru ke database (termasuk split bayar multi-dompet dan piutang pelanggan) dan perbarui saldo dompet secara otomatis.',
                 'parameters' => [
                     'type' => 'OBJECT',
                     'properties' => [
                         'scope' => ['type' => 'STRING', 'description' => 'Wajib: pribadi atau konter.'],
                         'type' => ['type' => 'STRING', 'description' => 'Wajib: sale, expense, income, atau transfer.'],
                         'title' => ['type' => 'STRING', 'description' => 'Keterangan singkat transaksi.'],
-                        'amount' => ['type' => 'INTEGER', 'description' => 'Nominal utama (untuk sale = total harga jual diterima dari pelanggan).'],
+                        'amount' => ['type' => 'INTEGER', 'description' => 'Nominal utama (untuk sale = total harga jual).'],
                         'cost_amount' => ['type' => 'INTEGER', 'description' => 'Harga modal (khusus type sale; selain sale isi 0).'],
-                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama/alias dompet utama (penerima uang untuk sale/income, sumber untuk expense/transfer).'],
-                        'target_wallet_name' => ['type' => 'STRING', 'description' => 'Dompet tujuan untuk transfer, atau dompet asal modal yang dipotong untuk sale (misal Order Kuota atau DANA).'],
+                        'product_code' => ['type' => 'STRING', 'description' => 'Kode server atau kode custom produk konter jika transaksi memakai daftar produk (opsional).'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama/alias dompet utama penerima uang atau pembayar (boleh kosong HANYA jika 100% masuk hutang pelanggan).'],
+                        'target_wallet_name' => ['type' => 'STRING', 'description' => 'Dompet tujuan transfer, atau dompet asal modal yang dipotong untuk sale (misal Order Kuota atau DANA).'],
+                        'split_payments' => [
+                            'type' => 'ARRAY',
+                            'description' => 'Rincian jika pembeli bayar gabungan beberapa dompet (misal Cash 15000 + DANA 10000).',
+                            'items' => [
+                                'type' => 'OBJECT',
+                                'properties' => [
+                                    'wallet_name' => ['type' => 'STRING'],
+                                    'amount' => ['type' => 'INTEGER'],
+                                ],
+                                'required' => ['wallet_name', 'amount'],
+                            ],
+                        ],
+                        'debt_amount' => ['type' => 'INTEGER', 'description' => 'Nominal yang belum dibayar & dicatat sebagai piutang/hutang (opsional).'],
+                        'debtor_name' => ['type' => 'STRING', 'description' => 'Nama penghutang jika debt_amount > 0; otomatis terdaftar walau belum ada di web.'],
                         'category_name' => ['type' => 'STRING', 'description' => 'Nama kategori jika ada yang cocok (opsional).'],
                         'transacted_at' => ['type' => 'STRING', 'description' => 'Waktu transaksi ISO / YYYY-MM-DD HH:MM (opsional, default sekarang).'],
                         'notes' => ['type' => 'STRING', 'description' => 'Catatan tambahan (opsional).'],
                     ],
-                    'required' => ['scope', 'type', 'title', 'amount', 'wallet_name'],
+                    'required' => ['scope', 'type', 'title', 'amount'],
+                ],
+            ],
+            [
+                'name' => 'record_debt_payment',
+                'description' => 'Catat pembayaran/cicilan hutang oleh pelanggan atau ke pihak lain secara FIFO dan tambahkan ke saldo dompet tujuan.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'debtor_name' => ['type' => 'STRING', 'description' => 'Nama orang yang membayar hutang (misal Dimas).'],
+                        'amount' => ['type' => 'INTEGER', 'description' => 'Nominal pembayaran dalam rupiah.'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Dompet penerima uang bayar hutang (misal Cash, BCA, DANA).'],
+                        'notes' => ['type' => 'STRING', 'description' => 'Catatan cicilan (opsional).'],
+                    ],
+                    'required' => ['debtor_name', 'amount'],
                 ],
             ],
             [
@@ -224,6 +280,7 @@ class AiDatabaseToolsService
             'adjust_wallet_balance',
             'manage_wallet',
             'manage_category_or_budget',
+            'record_debt_payment',
         ];
 
         if (in_array($name, $writeTools, true) && ! $allowWrites) {
@@ -239,7 +296,10 @@ class AiDatabaseToolsService
                 'query_transactions' => $this->toolQueryTransactions($user, $args),
                 'get_financial_summary' => $this->toolGetFinancialSummary($user, $args),
                 'get_categories_and_budgets' => $this->toolGetCategoriesAndBudgets($user, (string) ($args['month'] ?? '')),
+                'search_products' => $this->toolSearchProducts($user, $args),
+                'list_debts' => $this->toolListDebts($user, $args),
                 'create_transaction' => $this->toolCreateTransaction($user, $args, $rawMessage),
+                'record_debt_payment' => $this->toolRecordDebtPayment($user, $args),
                 'update_transaction' => $this->toolUpdateTransaction($user, $args),
                 'delete_transaction' => $this->toolDeleteTransaction($user, (int) ($args['transaction_id'] ?? 0)),
                 'adjust_wallet_balance' => $this->toolAdjustWalletBalance($user, $args),
@@ -472,9 +532,37 @@ class AiDatabaseToolsService
      */
     private function toolCreateTransaction(User $user, array $args, string $rawMessage): array
     {
-        $wallet = $this->findWalletByNameOrAlias($user, (string) ($args['wallet_name'] ?? ''));
-        if (! $wallet) {
-            return ['ok' => false, 'error' => 'Dompet "'.($args['wallet_name'] ?? '').'" tidak ditemukan.'];
+        $product = null;
+        if (! empty($args['product_code'])) {
+            $product = $this->products->findByCode($user, (string) $args['product_code']);
+        }
+
+        $splitPayments = [];
+        if (is_array($args['split_payments'] ?? null)) {
+            foreach ($args['split_payments'] as $item) {
+                $w = $this->findWalletByNameOrAlias($user, (string) ($item['wallet_name'] ?? ''));
+                $pAmt = (int) ($item['amount'] ?? 0);
+                if (! $w) {
+                    return ['ok' => false, 'error' => 'Dompet split "'.($item['wallet_name'] ?? '').'" tidak ditemukan.'];
+                }
+                if ($pAmt > 0) {
+                    $splitPayments[] = ['wallet_id' => $w->id, 'amount' => $pAmt];
+                }
+            }
+        }
+
+        $debtAmount = max(0, (int) ($args['debt_amount'] ?? 0));
+        $debtorName = trim((string) ($args['debtor_name'] ?? ''));
+        $amount = max(1, (int) ($args['amount'] ?? ($product?->sell_price ?? 0)));
+
+        $wallet = null;
+        if (! empty($args['wallet_name'])) {
+            $wallet = $this->findWalletByNameOrAlias($user, (string) $args['wallet_name']);
+            if (! $wallet) {
+                return ['ok' => false, 'error' => 'Dompet "'.$args['wallet_name'].'" tidak ditemukan.'];
+            }
+        } elseif ($splitPayments === [] && $debtAmount < $amount) {
+            return ['ok' => false, 'error' => 'Dompet penerima/pembayar wajib disebutkan kecuali seluruhnya masuk hutang pelanggan.'];
         }
 
         $targetWallet = null;
@@ -485,19 +573,26 @@ class AiDatabaseToolsService
             }
         }
 
+        $type = in_array($args['type'] ?? '', ['sale', 'expense', 'income', 'transfer'], true) ? $args['type'] : 'expense';
+        $costAmount = (int) ($args['cost_amount'] ?? ($type === 'sale' && $product ? $product->cost_price : 0));
+
         $category = ! empty($args['category_name'])
             ? $this->findCategoryByName($user, (string) $args['category_name'])
             : null;
 
         $tx = $this->ledger->recordTransaction($user, [
             'scope' => in_array($args['scope'] ?? '', ['pribadi', 'konter'], true) ? $args['scope'] : 'pribadi',
-            'type' => in_array($args['type'] ?? '', ['sale', 'expense', 'income', 'transfer'], true) ? $args['type'] : 'expense',
-            'wallet_id' => $wallet->id,
+            'type' => $type,
+            'wallet_id' => $wallet?->id,
             'target_wallet_id' => $targetWallet?->id,
             'category_id' => $category?->id,
+            'product_id' => $product?->id,
             'title' => (string) $args['title'],
-            'amount' => max(1, (int) $args['amount']),
-            'cost_amount' => max(0, (int) ($args['cost_amount'] ?? 0)),
+            'amount' => $amount,
+            'cost_amount' => $costAmount,
+            'debt_amount' => $debtAmount,
+            'debtor_name' => $debtorName,
+            'payments' => $splitPayments,
             'source' => 'wa_ai',
             'raw_message' => $rawMessage !== '' ? $rawMessage : null,
             'notes' => $args['notes'] ?? null,
@@ -512,9 +607,121 @@ class AiDatabaseToolsService
             'title' => $tx->title,
             'amount' => $tx->amount,
             'cost_amount' => $tx->cost_amount,
+            'debt_amount' => $tx->debt_amount,
+            'debtor_name' => $tx->debt?->debtor_name,
             'profit' => $tx->profitAmount(),
             'wallet_balance_after' => $tx->wallet?->balance,
             'target_wallet_balance_after' => $tx->targetWallet?->balance,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolSearchProducts(User $user, array $args): array
+    {
+        $q = trim((string) ($args['query'] ?? ''));
+        $limit = min(30, max(1, (int) ($args['limit'] ?? 15)));
+
+        $items = Product::where('user_id', $user->id)
+            ->where('is_active', true)
+            ->when($q !== '', function (Builder $builder) use ($q): void {
+                $like = '%'.$q.'%';
+                $builder->where(function (Builder $sub) use ($like): void {
+                    $sub->where('server_code', 'like', $like)
+                        ->orWhere('custom_code', 'like', $like)
+                        ->orWhere('name', 'like', $like)
+                        ->orWhere('category_group', 'like', $like);
+                });
+            })
+            ->orderByRaw('CASE WHEN LOWER(custom_code) = ? OR LOWER(server_code) = ? THEN 0 ELSE 1 END', [mb_strtolower($q), mb_strtolower($q)])
+            ->orderBy('server_code')
+            ->limit($limit)
+            ->get();
+
+        return [
+            'ok' => true,
+            'count' => $items->count(),
+            'products' => $items->map(fn (Product $p) => [
+                'id' => $p->id,
+                'server_code' => $p->server_code,
+                'custom_code' => $p->custom_code,
+                'category_group' => $p->category_group,
+                'name' => $p->name,
+                'cost_price' => $p->cost_price,
+                'sell_price' => $p->sell_price,
+                'margin' => $p->marginAmount(),
+            ])->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolListDebts(User $user, array $args): array
+    {
+        $status = (string) ($args['status'] ?? 'open');
+        $debtorFilter = trim((string) ($args['debtor_name'] ?? ''));
+
+        $query = Debt::where('user_id', $user->id);
+        if ($status === 'open') {
+            $query->whereIn('status', ['unpaid', 'partial'])->where('remaining_amount', '>', 0);
+        } elseif ($status === 'paid') {
+            $query->where('status', 'paid');
+        }
+
+        if ($debtorFilter !== '') {
+            $query->where('normalized_name', 'like', '%'.DebtService::normalizeName($debtorFilter).'%');
+        }
+
+        $items = $query->orderBy('status')->orderByDesc('created_at')->limit(40)->get();
+
+        return [
+            'ok' => true,
+            'total_receivable_open' => (int) Debt::where('user_id', $user->id)->where('type', 'receivable')->whereIn('status', ['unpaid', 'partial'])->sum('remaining_amount'),
+            'total_payable_open' => (int) Debt::where('user_id', $user->id)->where('type', 'payable')->whereIn('status', ['unpaid', 'partial'])->sum('remaining_amount'),
+            'debts' => $items->map(fn (Debt $d) => [
+                'id' => $d->id,
+                'type' => $d->type,
+                'debtor_name' => $d->debtor_name,
+                'total_amount' => $d->total_amount,
+                'paid_amount' => $d->paid_amount,
+                'remaining_amount' => $d->remaining_amount,
+                'status' => $d->status,
+                'notes' => $d->notes,
+                'created_at' => $d->created_at->format('Y-m-d H:i'),
+            ])->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolRecordDebtPayment(User $user, array $args): array
+    {
+        $wallet = null;
+        if (! empty($args['wallet_name'])) {
+            $wallet = $this->findWalletByNameOrAlias($user, (string) $args['wallet_name']);
+            if (! $wallet) {
+                return ['ok' => false, 'error' => 'Dompet "'.$args['wallet_name'].'" tidak ditemukan.'];
+            }
+        } else {
+            $wallet = $user->wallets()->where('is_active', true)->where('is_server_balance', false)->orderByRaw("CASE WHEN type = 'cash' THEN 0 ELSE 1 END")->first();
+        }
+
+        $res = $this->debts->recordPaymentByName(
+            user: $user,
+            debtorQuery: (string) ($args['debtor_name'] ?? ''),
+            amount: (int) ($args['amount'] ?? 0),
+            wallet: $wallet,
+            notes: $args['notes'] ?? null,
+        );
+
+        return ['ok' => true] + $res + [
+            'wallet_balance_after' => $wallet?->fresh()?->balance,
         ];
     }
 

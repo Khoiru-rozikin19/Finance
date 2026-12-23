@@ -421,6 +421,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const typeSelect = form.querySelector('[data-tx-type-select]');
         const scopeSelect = form.querySelector('[data-tx-scope-select]');
         const walletLabel = form.querySelector('[data-tx-wallet-label]');
+        const walletSelect = form.querySelector('[data-tx-wallet-select]');
         const targetWrap = form.querySelector('[data-tx-target-wrap]');
         const targetSelect = targetWrap?.querySelector('select');
         const targetLabel = form.querySelector('[data-tx-target-label]');
@@ -429,6 +430,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const costWrap = form.querySelector('[data-tx-cost-wrap]');
         const costInput = form.querySelector('[data-tx-cost-input]');
         const profitPreview = form.querySelector('[data-tx-profit-preview]');
+        const productWrap = form.querySelector('[data-tx-product-wrap]');
+        const splitWrap = form.querySelector('[data-tx-split-wrap]');
+        const debtInput = form.querySelector('[data-tx-debt-input]');
+        const splitWalletSelect = form.querySelector('[data-tx-split-wallet]');
+        const splitAmountInput = form.querySelector('[data-tx-split-amount]');
+        const splitSummary = form.querySelector('[data-tx-split-summary]');
 
         if (!typeSelect) return;
         const type = typeSelect.value;
@@ -436,6 +443,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (type === 'sale') {
             if (scopeSelect && !preserveTarget) scopeSelect.value = 'konter';
             if (walletLabel) walletLabel.textContent = 'Dompet Bayar Pelanggan (Cash / DANA / BCA)';
+            if (walletSelect) walletSelect.required = false;
+            if (productWrap) productWrap.hidden = false;
+            if (splitWrap) splitWrap.hidden = false;
             if (targetWrap) targetWrap.hidden = false;
             if (targetLabel) targetLabel.textContent = 'Potong Modal dari Dompet (Server / DANA / Bank)';
             if (targetSelect) {
@@ -448,6 +458,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (costWrap) costWrap.hidden = false;
         } else if (type === 'transfer') {
             if (walletLabel) walletLabel.textContent = 'Dari Dompet Asal';
+            if (walletSelect) walletSelect.required = true;
+            if (productWrap) productWrap.hidden = true;
+            if (splitWrap) splitWrap.hidden = true;
             if (targetWrap) targetWrap.hidden = false;
             if (targetLabel) targetLabel.innerHTML = 'Ke Dompet Tujuan <span aria-hidden="true">*</span>';
             if (targetSelect) targetSelect.required = true;
@@ -455,6 +468,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (costWrap) costWrap.hidden = true;
         } else {
             if (walletLabel) walletLabel.textContent = 'Dompet';
+            if (walletSelect) walletSelect.required = true;
+            if (productWrap) productWrap.hidden = true;
+            if (splitWrap) splitWrap.hidden = true;
             if (targetWrap) targetWrap.hidden = true;
             if (targetSelect) {
                 targetSelect.required = false;
@@ -467,11 +483,26 @@ document.addEventListener('DOMContentLoaded', () => {
         if (profitPreview && amountInput && costInput) {
             const jual = Number(amountInput.value || 0);
             const modal = Number(costInput.value || 0);
-            if (type === 'sale' && jual > 0 && modal > 0) {
+            if (type === 'sale' && jual > 0 && modal !== 0) {
                 const laba = jual - modal;
                 profitPreview.textContent = `Perkiraan laba kotor: ${laba >= 0 ? '+' : '-'}${fmtRp(Math.abs(laba))}`;
             } else {
                 profitPreview.textContent = '';
+            }
+        }
+
+        if (splitSummary && amountInput) {
+            const total = Number(amountInput.value || 0);
+            const debt = Number(debtInput?.value || 0);
+            const split2 = splitWalletSelect?.value ? Number(splitAmountInput?.value || 0) : 0;
+            const first = Math.max(0, total - debt - split2);
+            if (total > 0 && (debt > 0 || split2 > 0)) {
+                const parts = [`Dompet 1: ${fmtRp(first)}`];
+                if (split2 > 0) parts.push(`Dompet 2: ${fmtRp(split2)}`);
+                if (debt > 0) parts.push(`Hutang: ${fmtRp(debt)}`);
+                splitSummary.textContent = `Pembagian otomatis → ${parts.join(' · ')}`;
+            } else {
+                splitSummary.textContent = '';
             }
         }
     };
@@ -481,7 +512,57 @@ document.addEventListener('DOMContentLoaded', () => {
         form.querySelector('[data-tx-type-select]')?.addEventListener('change', () => syncTxFormFields(form, false));
         form.querySelector('[data-tx-amount-input]')?.addEventListener('input', () => syncTxFormFields(form, true));
         form.querySelector('[data-tx-cost-input]')?.addEventListener('input', () => syncTxFormFields(form, true));
+        form.querySelector('[data-tx-debt-input]')?.addEventListener('input', () => syncTxFormFields(form, true));
+        form.querySelector('[data-tx-split-amount]')?.addEventListener('input', () => syncTxFormFields(form, true));
+        form.querySelector('[data-tx-split-wallet]')?.addEventListener('change', () => syncTxFormFields(form, true));
     });
+
+    // Live Product Picker in Create Transaction dialog
+    const prodSearchInput = document.getElementById('create-tx-product-search');
+    const prodResultsEl = document.getElementById('create-tx-product-results');
+    if (prodSearchInput && prodResultsEl) {
+        let searchTimer = null;
+        const loadProducts = async (q) => {
+            const url = prodSearchInput.dataset.productSearchUrl;
+            if (!url) return;
+            try {
+                const res = await fetch(`${url}?q=${encodeURIComponent(q)}&limit=8`, {
+                    headers: { Accept: 'application/json' },
+                });
+                if (!res.ok) return;
+                const data = await res.json();
+                prodResultsEl.innerHTML = '';
+                (data.products || []).forEach((p) => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'm3-chip text-[11px] font-mono-num';
+                    const sellText = p.sell_price !== null ? ` → Jual ${fmtRp(p.sell_price)}` : '';
+                    btn.textContent = `${p.active_code} · ${p.name} (Modal ${fmtRp(p.cost_price)}${sellText})`;
+                    btn.addEventListener('click', () => {
+                        const form = prodSearchInput.closest('form');
+                        if (!form) return;
+                        const pid = form.querySelector('[data-tx-product-id]');
+                        const titleEl = form.querySelector('[data-tx-title-input]');
+                        const costEl = form.querySelector('[data-tx-cost-input]');
+                        const amtEl = form.querySelector('[data-tx-amount-input]');
+                        if (pid) pid.value = String(p.id);
+                        if (titleEl) titleEl.value = `${p.active_code} · ${p.name}`;
+                        if (costEl) costEl.value = String(p.cost_price);
+                        if (amtEl && p.sell_price !== null) amtEl.value = String(p.sell_price);
+                        syncTxFormFields(form, true);
+                    });
+                    prodResultsEl.appendChild(btn);
+                });
+            } catch {
+                // ignore transient network errors
+            }
+        };
+
+        prodSearchInput.addEventListener('input', () => {
+            window.clearTimeout(searchTimer);
+            searchTimer = window.setTimeout(() => loadProducts(prodSearchInput.value.trim()), 200);
+        });
+    }
 
     // 11. Populate & Open Edit / Opname Modals (Wallets, Categories, Transactions)
     document.querySelectorAll('[data-edit-wallet]').forEach((btn) => {
@@ -543,6 +624,44 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('etx-date').value = btn.dataset.date || '';
             document.getElementById('etx-notes').value = btn.dataset.notes || '';
             syncTxFormFields(form, true);
+            dialog.showModal();
+        });
+    });
+
+    // Populate & Open Edit Product / Pay Debt Modals
+    document.querySelectorAll('[data-edit-product]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('product-edit-dialog');
+            const form = document.getElementById('product-edit-form');
+            if (!dialog || !form) return;
+            form.action = btn.dataset.action || '';
+            document.getElementById('ep-server').value = btn.dataset.server || '';
+            document.getElementById('ep-custom').value = btn.dataset.custom || '';
+            document.getElementById('ep-category').value = btn.dataset.category || '';
+            document.getElementById('ep-name').value = btn.dataset.name || '';
+            document.getElementById('ep-cost').value = btn.dataset.cost || '0';
+            document.getElementById('ep-sell').value = btn.dataset.sell || '';
+            dialog.showModal();
+        });
+    });
+
+    document.querySelectorAll('[data-pay-debt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('debt-pay-dialog');
+            const form = document.getElementById('debt-pay-form');
+            const sub = document.getElementById('dp-subtitle');
+            if (!dialog || !form) return;
+            form.action = btn.dataset.action || '';
+            const amtEl = document.getElementById('dp-amount');
+            const rem = btn.dataset.remaining || '0';
+            if (amtEl) {
+                amtEl.value = rem;
+                amtEl.max = rem;
+            }
+            if (sub) {
+                const kind = btn.dataset.type === 'payable' ? 'Bayar hutang ke' : 'Terima pelunasan dari';
+                sub.textContent = `${kind} ${btn.dataset.name || ''} (sisa: ${fmtRp(rem)})`;
+            }
             dialog.showModal();
         });
     });

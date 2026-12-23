@@ -14,9 +14,11 @@ class Transaction extends Model
         'wallet_id',
         'target_wallet_id',
         'category_id',
+        'product_id',
         'title',
         'amount',
         'cost_amount',
+        'debt_amount',
         'source',
         'raw_message',
         'notes',
@@ -28,6 +30,7 @@ class Transaction extends Model
         return [
             'amount' => 'integer',
             'cost_amount' => 'integer',
+            'debt_amount' => 'integer',
             'transacted_at' => 'datetime',
         ];
     }
@@ -50,6 +53,21 @@ class Transaction extends Model
     public function category(): BelongsTo
     {
         return $this->belongsTo(Category::class);
+    }
+
+    public function product(): BelongsTo
+    {
+        return $this->belongsTo(Product::class);
+    }
+
+    public function payments(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(TransactionPayment::class);
+    }
+
+    public function debt(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(Debt::class);
     }
 
     public function profitAmount(): int

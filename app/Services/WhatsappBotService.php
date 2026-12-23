@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Category;
+use App\Models\Debt;
+use App\Models\Product;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Models\Wallet;
@@ -10,12 +12,17 @@ use App\Models\WaLog;
 use App\Models\WhatsappSetting;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
+use InvalidArgumentException;
 
 class WhatsappBotService
 {
+    private ?string $ruleRejectionMessage = null;
+
     public function __construct(
         private readonly LedgerService $ledger,
         private readonly AiParserService $aiParser,
+        private readonly DebtService $debts,
+        private readonly ProductImportService $products,
     ) {}
 
     /**
@@ -31,6 +38,7 @@ class WhatsappBotService
         string $mimeType = 'image/jpeg',
         bool $dryRun = false
     ): array {
+        $this->ruleRejectionMessage = null;
         $text = trim($rawText);
         $setting = $user->whatsappSetting()->firstOrCreate(['user_id' => $user->id]);
 
@@ -85,9 +93,9 @@ class WhatsappBotService
             ];
         }
 
-        // 1. Query / Utility Commands (saldo, rekap, untung, batal, menu)
+        // 1. Query / Utility / Debt Commands (saldo, rekap, untung, hutang, bayar hutang, batal, menu)
         if ($imageBase64 === null) {
-            $commandReply = $this->tryHandleCommand($user, $text, $dryRun);
+            $commandReply = $this->tryHandleCommand($user, $setting, $text, $dryRun);
             if ($commandReply !== null) {
                 return [
                     'status' => 'command',
@@ -103,14 +111,16 @@ class WhatsappBotService
 
         if ($payload !== null) {
             if ($dryRun) {
-                $walletName = Wallet::where('user_id', $user->id)->find($payload['wallet_id'])?->name ?? '-';
+                $walletName = ! empty($payload['wallet_id'])
+                    ? (Wallet::where('user_id', $user->id)->find($payload['wallet_id'])?->name ?? '-')
+                    : (! empty($payload['debtor_name']) ? 'Hutang '.$payload['debtor_name'] : '-');
                 $catName = ! empty($payload['category_id'])
                     ? (Category::where('user_id', $user->id)->find($payload['category_id'])?->name ?? '-')
                     : '-';
 
                 return [
                     'status' => 'preview',
-                    'reply' => $this->formatPreviewReply($payload, $walletName, $catName, $source),
+                    'reply' => $this->formatPreviewReply($payload, $walletName, $catName, $source, $user),
                     'payload' => $payload,
                 ];
             }
@@ -156,6 +166,7 @@ class WhatsappBotService
                 $tx = $touchedTxId ? Transaction::where('user_id', $user->id)->find($touchedTxId) : null;
                 $usedWrite = collect($aiResult['used_tools'] ?? [])->intersect([
                     'create_transaction',
+                    'record_debt_payment',
                     'update_transaction',
                     'delete_transaction',
                     'adjust_wallet_balance',
@@ -193,9 +204,11 @@ class WhatsappBotService
             $aiError = $this->aiParser->getLastError();
         }
 
-        $errorMsg = $aiError ?: ($imageBase64 !== null
-            ? 'Foto struk belum bisa dibaca (aktifkan Mode Manajemen Keuangan AI di menu Bot WhatsApp).'
-            : 'Nominal atau format transaksi belum dikenali. Contoh: "makan 20rb cash" atau aktifkan Mode Manajemen Keuangan (/mode keuangan).');
+        $errorMsg = $aiError
+            ?: $this->ruleRejectionMessage
+            ?: ($imageBase64 !== null
+                ? 'Foto struk belum bisa dibaca (aktifkan Mode Manajemen Keuangan AI di menu Bot WhatsApp).'
+                : 'Nominal atau format transaksi belum dikenali. Contoh: "makan 20rb cash" atau "jual pulsa modal 14875 jual 17000 cash".');
 
         $log = null;
         if (! $dryRun) {
@@ -276,7 +289,7 @@ class WhatsappBotService
                 $setting->update(['ai_mode' => 'off', 'ai_enabled' => false]);
             }
 
-            return '⛔ Kedua mode AI dimatikan. Bot sekarang hanya memakai Rule Parser cepat & perintah standar (`saldo`, `rekap`, `untung`).';
+            return '⛔ Kedua mode AI dimatikan. Bot sekarang hanya memakai Rule Parser cepat & perintah standar (`saldo`, `rekap`, `hutang`).';
         }
 
         return null;
@@ -329,7 +342,7 @@ class WhatsappBotService
         return $digits;
     }
 
-    private function tryHandleCommand(User $user, string $text, bool $dryRun): ?string
+    private function tryHandleCommand(User $user, WhatsappSetting $setting, string $text, bool $dryRun): ?string
     {
         $lower = mb_strtolower(trim($text));
 
@@ -337,17 +350,17 @@ class WhatsappBotService
             return implode("\n", [
                 '📒 *Panduan Bot FinBot Ledger*',
                 '',
-                '• *Jual Pulsa/Token (modal & jual):*',
-                '  `tsel 20rb m 20150 j 22rb cash`',
-                '  `token 50 50300 53000 dana`',
-                '• *Kulak / Isi Saldo Server:*',
-                '  `kulak server 1jt bca`',
-                '• *Jasa / Pemasukan Konter:*',
-                '  `admin tarik tunai 10rb cash`',
-                '• *Pengeluaran Pribadi / Konter:*',
-                '  `makan nasgor 24rb cash`',
-                '  `wifi konter 345rb bca`',
-                '• *Cek Laporan:*',
+                '• *Jual Pakai Kode Produk:*',
+                '  `jual S15 cash` atau `jual t15 hutang dimas`',
+                '• *Jual Manual (Laba = Jual - Modal):*',
+                '  `jual pulsa modal 20500 masuk ke dana 23000`',
+                '  `jual dana 15k masuk ke cash untung 3k`',
+                '• *Bayar Campuran + Hutang:*',
+                '  `jual pulsa modal 50250 jual 53000 cash 15rb dana 10rb hutang dimas`',
+                '• *Hutang & Cicilan:*',
+                '  `cek hutang` · `dimas bayar hutang 28rb ke bca`',
+                '• *Kulak / Pengeluaran / Laporan:*',
+                '  `kulak server 1jt bca` · `makan 20rb cash`',
                 '  `saldo` · `rekap` · `untung` · `batal`',
                 '• *Mode AI:*',
                 '  `/mode keuangan` · `/mode chat` · `/mode off` · `/reset`',
@@ -366,9 +379,65 @@ class WhatsappBotService
                 $lines[] = "• {$w->name}{$tag}: Rp ".number_format($w->balance, 0, ',', '.');
             }
             $lines[] = '--------------------';
-            $lines[] = '*Total Saldo:* Rp '.number_format((int) $wallets->sum('balance'), 0, ',', '.');
+            $lines[] = '*Total Saldo Nyata:* Rp '.number_format((int) $wallets->sum('balance'), 0, ',', '.');
+
+            $openReceivable = (int) $user->debts()->where('type', 'receivable')->whereIn('status', ['unpaid', 'partial'])->sum('remaining_amount');
+            if ($openReceivable > 0) {
+                $lines[] = '📒 Piutang Pelanggan (Terpisah): Rp '.number_format($openReceivable, 0, ',', '.');
+            }
 
             return implode("\n", $lines);
+        }
+
+        if (in_array($lower, ['cek hutang', 'daftar hutang', 'hutang', 'piutang', 'cek piutang'], true)) {
+            $openDebts = $user->debts()
+                ->whereIn('status', ['unpaid', 'partial'])
+                ->where('remaining_amount', '>', 0)
+                ->orderBy('created_at')
+                ->get();
+
+            if ($openDebts->isEmpty()) {
+                return '✅ Tidak ada catatan hutang atau piutang yang belum lunas saat ini.';
+            }
+
+            $receivables = $openDebts->where('type', 'receivable');
+            $payables = $openDebts->where('type', 'payable');
+            $lines = ['📒 *Daftar Hutang & Piutang Aktif*'];
+
+            if ($receivables->isNotEmpty()) {
+                $lines[] = '';
+                $lines[] = '*Piutang Pelanggan (Belum Dibayar):*';
+                foreach ($receivables->groupBy('normalized_name') as $group) {
+                    $name = $group->first()->debtor_name;
+                    $sum = (int) $group->sum('remaining_amount');
+                    $lines[] = "• *{$name}*: Rp ".number_format($sum, 0, ',', '.')." ({$group->count()} catatan)";
+                }
+                $lines[] = 'Total Piutang: *Rp '.number_format((int) $receivables->sum('remaining_amount'), 0, ',', '.').'*';
+            }
+
+            if ($payables->isNotEmpty()) {
+                $lines[] = '';
+                $lines[] = '*Hutang Kita:*';
+                foreach ($payables->groupBy('normalized_name') as $group) {
+                    $name = $group->first()->debtor_name;
+                    $sum = (int) $group->sum('remaining_amount');
+                    $lines[] = "• *{$name}*: Rp ".number_format($sum, 0, ',', '.');
+                }
+            }
+
+            $lines[] = '';
+            $lines[] = '_Catat pelunasan:_ `dimas bayar hutang 28rb ke bca`';
+
+            return implode("\n", $lines);
+        }
+
+        // Debt payment commands:
+        //   "dimas bayar hutang 28rb ke bca"
+        //   "bayar hutang dimas 28rb cash"
+        //   "dimas lunasi hutang ke cash"
+        $debtPayReply = $this->tryHandleDebtPaymentCommand($user, $lower, $dryRun);
+        if ($debtPayReply !== null) {
+            return $debtPayReply;
         }
 
         if (in_array($lower, ['rekap', 'hari ini', 'rekap hari ini', 'untung', 'untung hari ini', 'laba'], true)) {
@@ -412,7 +481,7 @@ class WhatsappBotService
 
         if (in_array($lower, ['batal', 'hapus terakhir', 'undo'], true)) {
             if ($dryRun) {
-                return 'Mode simulasi: perintah `batal` akan menghapus transaksi WA terakhir (< 10 menit).';
+                return 'Mode simulasi: perintah `batal` akan menghapus transaksi WA terakhir (< 15 menit).';
             }
 
             $lastTx = $user->transactions()
@@ -435,8 +504,75 @@ class WhatsappBotService
         return null;
     }
 
+    private function tryHandleDebtPaymentCommand(User $user, string $lower, bool $dryRun): ?string
+    {
+        $debtorRaw = '';
+        $amountNum = '';
+        $amountUnit = '';
+        $walletHint = '';
+
+        if (preg_match('/^([a-z0-9][a-z0-9\s]{0,35}?)\s+(?:bayar|lunas(?:i|in)?|cicil|nyicil)\s+(?:hutang|piutang)(.*)$/u', $lower, $m)) {
+            $debtorRaw = trim($m[1]);
+            $tail = trim($m[2]);
+        } elseif (preg_match('/^(?:bayar|lunas(?:i|in)?|cicil)\s+(?:hutang|piutang)\s+([a-z0-9][a-z0-9\s]{0,35}?)(?:\s+(\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?.*))?$/u', $lower, $m)) {
+            $debtorRaw = trim($m[1]);
+            $tail = trim($m[2] ?? '');
+            // Trim wallet words out of debtorRaw if amount omitted
+            $debtorRaw = trim((string) preg_replace('/\b(?:ke|masuk(?:\s+ke)?|via|di)\s+.*$/u', '', $debtorRaw));
+        } else {
+            return null;
+        }
+
+        $wallets = $user->wallets()->where('is_active', true)->get();
+        $nonServerWallets = $wallets->where('is_server_balance', false)->values();
+        $defaultWallet = $nonServerWallets->first(fn (Wallet $w) => $w->type === 'cash') ?? $nonServerWallets->first() ?? $wallets->first();
+
+        [$detectedWallet] = $this->detectWallets($lower, $wallets);
+        $targetWallet = $detectedWallet ?? $defaultWallet;
+
+        $amount = 0;
+        if (isset($tail) && preg_match('/(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $tail, $am)) {
+            $amount = $this->parseAmountToken($am[1], $am[2] ?? '');
+        } elseif (str_contains($lower, 'lunas')) {
+            $norm = DebtService::normalizeName($debtorRaw);
+            $amount = (int) $user->debts()
+                ->where('normalized_name', $norm)
+                ->where('type', 'receivable')
+                ->whereIn('status', ['unpaid', 'partial'])
+                ->sum('remaining_amount');
+        }
+
+        if ($amount <= 0) {
+            return "❌ Sebutkan nominal pembayaran hutang {$debtorRaw} (atau ketik *{$debtorRaw} lunasi hutang*).";
+        }
+
+        if ($dryRun) {
+            return "🔍 *Preview Bayar Hutang:* {$debtorRaw} bayar Rp ".number_format($amount, 0, ',', '.').' → '.($targetWallet?->name ?? 'Kas');
+        }
+
+        try {
+            $res = $this->debts->recordPaymentByName($user, $debtorRaw, $amount, $targetWallet, 'receivable', "WA: {$lower}");
+        } catch (InvalidArgumentException $e) {
+            return '❌ '.$e->getMessage();
+        }
+
+        $lines = [
+            '✅ *Pembayaran Hutang Tercatat!*',
+            "• Penghutang: *{$res['debtor_name']}*",
+            '• Dibayar: Rp '.number_format($res['paid_now'], 0, ',', '.').($res['wallet_name'] ? " → *{$res['wallet_name']}*" : ''),
+            '• Sisa Hutang: '.($res['remaining_after'] === 0 ? '*LUNAS*' : 'Rp '.number_format($res['remaining_after'], 0, ',', '.')),
+        ];
+
+        if ($targetWallet) {
+            $targetWallet->refresh();
+            $lines[] = "• Saldo {$targetWallet->name}: Rp ".number_format($targetWallet->balance, 0, ',', '.');
+        }
+
+        return implode("\n", $lines);
+    }
+
     /**
-     * Rule-based parser using dynamic user wallets & categories from DB.
+     * Rule-based parser using dynamic user wallets, products & categories from DB.
      *
      * @return array<string, mixed>|null
      */
@@ -444,7 +580,7 @@ class WhatsappBotService
     {
         $lower = mb_strtolower($text);
 
-        // Guard: skip rule parser for questions or conversational prompts so AI handles Q&A/chat safely
+        // Guard: skip rule parser for conversational questions so AI handles Q&A/chat safely
         if (str_contains($lower, '?')
             || preg_match('/^(apa|apakah|bagaimana|gimana|kenapa|mengapa|berapa|siapa|kapan|mana|tolong|jelaskan|kasih|coba|hitungin|menurutmu|halo|hai|hi|pagi|siang|sore|malam)\b/u', $lower)
             || preg_match('/\b(dong|nih|ya\??|sih|gimana|berapa|bagaimana|kenapa|tolong|saran|tips)\b/u', $lower)) {
@@ -466,14 +602,17 @@ class WhatsappBotService
             ?? $nonServerWallets->first()
             ?? $wallets->first();
 
-        // Detect wallets mentioned in chat
         [$sourceWallet, $destWallet] = $this->detectWallets($lower, $wallets);
 
-        // 0. Cross-wallet konter sale / topup / tarik tunai with profit/admin:
-        //    e.g. "Jual dana 15k masuk ke cash untung 3k" or "topup dana 50k ke cash admin 3k"
-        $crossSale = $this->tryParseCrossWalletSale($lower, $wallets, $categories, $sourceWallet, $destWallet, $serverWallet);
-        if ($crossSale !== null) {
-            return $crossSale;
+        // 0. Check Konter Sale / Tarik Tunai / Product Code Sale / Split-Payment & Debt
+        $salePayload = $this->tryParseUnifiedSale($user, $text, $lower, $wallets, $categories, $serverWallet, $defaultWallet, $nonServerWallets);
+        if ($salePayload !== null) {
+            return $salePayload;
+        }
+        // If sale parser set an explicit validation rejection (e.g. "jual pulsa modal 15200 masuk ke hutang dimas" missing jual price),
+        // STOP before falling through to regular expense/income!
+        if ($this->ruleRejectionMessage !== null) {
+            return null;
         }
 
         // 1. Check Transfer / Kulak Saldo Server
@@ -488,7 +627,6 @@ class WhatsappBotService
 
             $isKulak = (bool) preg_match('/\b(kulak|deposit|isi\s?server|chip|pulsa|mitra|digipos)\b/u', $lower);
 
-            // In "kulak server 500rb bca", "server" appears before "bca", so flip server -> target
             if ($isKulak && $fromWallet->is_server_balance && $toWallet && ! $toWallet->is_server_balance) {
                 [$fromWallet, $toWallet] = [$toWallet, $fromWallet];
             } elseif ($isKulak && $fromWallet->is_server_balance && $toWallet === null) {
@@ -516,32 +654,7 @@ class WhatsappBotService
             ];
         }
 
-        // 2. Check Konter Sale with explicit modal & jual:
-        //    Examples: "tsel 20rb m 20150 j 22rb cash", "token 50 50300 53000 dana", "xl 15gb 53500/58000 bca"
-        $salePair = $this->extractModalAndJual($lower);
-        if ($salePair !== null) {
-            [$costAmount, $sellAmount] = $salePair;
-            $payWallet = $sourceWallet ?? $defaultWallet;
-            if ($payWallet->is_server_balance && $nonServerWallets->isNotEmpty()) {
-                $payWallet = $defaultWallet;
-            }
-
-            $matchedCat = $this->matchCategory($lower, $categories->where('scope', 'konter')->where('type', 'sale'))
-                ?? $categories->firstWhere('type', 'sale');
-
-            return [
-                'scope' => 'konter',
-                'type' => 'sale',
-                'title' => $this->cleanSaleTitle($text, $wallets),
-                'amount' => $sellAmount,
-                'cost_amount' => $costAmount,
-                'wallet_id' => $payWallet->id,
-                'target_wallet_id' => $serverWallet?->id,
-                'category_id' => $matchedCat?->id,
-            ];
-        }
-
-        // 3. Standard single-amount income / expense
+        // 2. Standard single-amount income / expense
         $amount = $this->extractSingleAmount($lower);
         if ($amount <= 0) {
             return null;
@@ -561,9 +674,11 @@ class WhatsappBotService
             $scope = 'konter';
         }
 
-        // Map `sale` type without modal fallback to income/sale gracefully
         if ($type === 'sale') {
-            $scope = 'konter';
+            // Never record an untracked `sale` with cost_amount = 0 unless caught by tryParseUnifiedSale!
+            $this->ruleRejectionMessage = 'Format penjualan membutuhkan *harga modal* atau *kode produk*. Contoh: *jual pulsa modal 14875 jual 17000 cash* atau *jual S15 cash*.';
+
+            return null;
         }
 
         $wallet = $sourceWallet ?? $defaultWallet;
@@ -575,9 +690,441 @@ class WhatsappBotService
             'amount' => $amount,
             'cost_amount' => 0,
             'wallet_id' => $wallet->id,
-            'target_wallet_id' => $type === 'sale' ? $serverWallet?->id : null,
+            'target_wallet_id' => null,
             'category_id' => $matchedCategory?->id,
         ];
+    }
+
+    /**
+     * Unified parser for Konter sales:
+     * - Product code lookup ("jual S15 cash", "jual t15 hutang dimas")
+     * - Explicit modal/jual separated anywhere ("Jual pulsa modal 20500 masuk ke dana 23000")
+     * - Principal + profit cross-wallet ("Jual dana 15k masuk ke cash untung 3k", "tarik tunai 50rb dari bca ke cash admin 5rb")
+     * - Compact syntax ("tsel 20rb m 20150 j 22rb cash", "token 50 50300 53000 dana")
+     * - Multi-wallet split + customer debt ("jual pulsa modal 50250 jual 53000 cash 15rb dana 10rb sisanya hutang budi")
+     *
+     * @param  Collection<int, Wallet>  $wallets
+     * @param  Collection<int, Category>  $categories
+     * @param  Collection<int, Wallet>  $nonServerWallets
+     * @return array<string, mixed>|null
+     */
+    private function tryParseUnifiedSale(
+        User $user,
+        string $rawText,
+        string $lower,
+        Collection $wallets,
+        Collection $categories,
+        ?Wallet $serverWallet,
+        Wallet $defaultWallet,
+        Collection $nonServerWallets
+    ): ?array {
+        $product = $this->detectProductInText($user, $rawText);
+        $isExplicitSaleVerb = (bool) preg_match('/\b(jual|tarik\s?tunai|gestun)\b/u', $lower);
+        $hasModalOrJualKey = (bool) preg_match('/\bm(?:odal)?\s*\d+/u', $lower)
+            || (bool) preg_match('/\bj(?:ual)?\s*\d+/u', $lower);
+        $hasCrossSaleSignal = (bool) preg_match('/\b(top\s?up|isi\s?saldo)\b/u', $lower)
+            && (bool) preg_match('/\b(untung|admin|laba|fee|komisi)\b/u', $lower);
+        $compactPair = $this->extractCompactModalJualPair($lower);
+        $hasDebtClause = (bool) preg_match('/\b(?:masuk(?:\s+ke)?\s+)?(?:hutang|ngutang|bon|kasbon)\b/u', $lower);
+
+        $isSaleContext = $product !== null
+            || $isExplicitSaleVerb
+            || $hasModalOrJualKey
+            || $hasCrossSaleSignal
+            || $compactPair !== null;
+
+        if (! $isSaleContext) {
+            return null;
+        }
+
+        // Guard: exclude pure expenses like "beli stok..." if somehow triggered without product/modal
+        $work = $lower;
+
+        // 1. Parse Debt clause: "(masuk ke) hutang <name> [<nominal>]"
+        $debtorName = '';
+        $explicitDebtAmount = null;
+        if (preg_match('/\b(?:sisanya\s+)?(?:masuk(?:\s+ke)?\s+)?(?:hutang|ngutang|bon|kasbon)\s+([a-z0-9._-]+)(?:\s+(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?)?/u', $work, $dm, PREG_OFFSET_CAPTURE)) {
+            $candidateName = trim($dm[1][0]);
+            if (! in_array($candidateName, ['ke', 'dari', 'di', 'rp'], true)) {
+                $debtorName = DebtService::formatDisplayName($candidateName);
+                if (! empty($dm[2][0])) {
+                    $explicitDebtAmount = $this->parseAmountToken($dm[2][0], $dm[3][0] ?? '');
+                }
+                // Strip debt clause from $work so debtor amount isn't confused with modal/cash payments
+                $fullMatch = $dm[0][0];
+                $pos = (int) $dm[0][1];
+                $work = trim(substr($work, 0, $pos).' '.substr($work, $pos + strlen($fullMatch)));
+            }
+        }
+
+        // 2. Determine Cost (Modal) & Optional Cost Source Wallet
+        $costAmount = 0;
+        $costWallet = null;
+
+        if ($product !== null) {
+            $costAmount = (int) $product->cost_price;
+        }
+
+        // Look for explicit "modal <N>" / "m <N>"
+        if (preg_match('/\b(?:dari\s+([a-z0-9]+)\s+)?m(?:odal)?\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?(?:\s+(?:dari\s+)?([a-z0-9]+))?/u', $work, $mm)) {
+            $costAmount = $this->parseAmountToken($mm[2], $mm[3] ?? '');
+            $hintLeft = trim($mm[1] ?? '');
+            $hintRight = trim($mm[4] ?? '');
+            foreach ([$hintLeft, $hintRight] as $h) {
+                if ($h !== '' && ($wHit = $this->findExactWalletByToken($wallets, $h)) !== null) {
+                    $costWallet = $wHit;
+                    break;
+                }
+            }
+            $work = trim((string) preg_replace('/\bm(?:odal)?\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/u', '', $work, 1));
+        } elseif ($compactPair !== null) {
+            [$costAmount, $pairSell] = $compactPair;
+        }
+
+        // 3. Extract fee / untung / admin if present ("untung 3k", "admin 5rb")
+        $profitFee = null;
+        if (preg_match('/\b(?:untung|admin|laba|fee|komisi)\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $work, $fm)) {
+            $profitFee = $this->parseAmountToken($fm[1], $fm[2] ?? '');
+            $work = trim((string) preg_replace('/\b(?:untung|admin|laba|fee|komisi)\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/u', '', $work, 1));
+        }
+
+        // 4. Extract explicit "j(ual) <N>" (avoid matching leading verb "Jual pulsa..." with no immediate number)
+        $sellAmount = isset($pairSell) ? (int) $pairSell : 0;
+        if (preg_match('/\b(?:harga\s+)?j(?:ual)?\s*(?:rp\s*)?(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $work, $jm)) {
+            $sellAmount = $this->parseAmountToken($jm[1], $jm[2] ?? '');
+            $work = trim((string) preg_replace('/\b(?:harga\s+)?j(?:ual)?\s*(?:rp\s*)?\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/u', '', $work, 1));
+        }
+
+        // Handle "Jual dana 15k masuk ke cash untung 3k" / "Tarik tunai 50rb dari bca ke cash admin 5rb"
+        [$firstW, $secondW] = $this->detectWallets($lower, $wallets);
+        if ($profitFee !== null && $costAmount === 0) {
+            [$principal, $principalToken] = $this->extractSingleAmountWithToken($work);
+            if ($principal > 0) {
+                $costAmount = $principal;
+                $sellAmount = $principal + $profitFee;
+                if ($principalToken !== '') {
+                    $work = trim((string) preg_replace('/'.preg_quote($principalToken, '/').'/u', '', $work, 1));
+                }
+            }
+        } elseif ($profitFee !== null && $costAmount > 0 && $sellAmount === 0) {
+            $sellAmount = $costAmount + $profitFee;
+        }
+
+        // Strip compact pair tokens from $work if used
+        if ($compactPair !== null) {
+            $work = trim((string) preg_replace('/\b\d{4,7}\s*(?:\/|\s)\s*\d{4,7}\b/u', '', $work, 1));
+        }
+
+        // Resolve costWallet (modal source) vs split/receiving wallets carefully:
+        // Only treat a non-server wallet as costWallet if explicitly indicated ("jual <w>", "dari <w>", "modal <w>")
+        // or in a single principal+untung cross-wallet transfer without split payments.
+        if ($costWallet === null) {
+            $walletNamesPattern = $wallets->flatMap(fn (Wallet $w) => collect($w->aliases ?? [])->push(mb_strtolower($w->name)))
+                ->map(fn ($t) => trim((string) $t))
+                ->filter(fn ($t) => mb_strlen($t) >= 2)
+                ->unique()
+                ->sortByDesc(fn ($t) => mb_strlen($t))
+                ->map(fn ($t) => preg_quote($t, '/'))
+                ->implode('|');
+
+            if ($walletNamesPattern !== '' && preg_match('/\b(?:jual|kirim|top\s?up|isi\s?saldo)\s+('.$walletNamesPattern.')\b/u', $lower, $cwMatch)) {
+                $costWallet = $this->findExactWalletByToken($wallets, $cwMatch[1]);
+            } elseif ($walletNamesPattern !== '' && preg_match('/\bdari\s+('.$walletNamesPattern.')\b/u', $lower, $cwMatch)) {
+                $costWallet = $this->findExactWalletByToken($wallets, $cwMatch[1]);
+            } elseif ($profitFee !== null && $firstW && $secondW && $firstW->id !== $secondW->id) {
+                $costWallet = $firstW;
+                if (preg_match('/\b(?:masuk(?:\s+ke)?|bayar(?:\s+(?:ke|pakai))?|terima(?:\s+di)?|ke)\s+([a-z0-9]+)/u', $lower, $dm2)) {
+                    $wReceive = $this->findExactWalletByToken($wallets, $dm2[1]);
+                    if ($wReceive && $wReceive->id === $firstW->id) {
+                        $costWallet = $secondW;
+                    }
+                }
+            } else {
+                $costWallet = $serverWallet ?? $defaultWallet;
+            }
+        }
+
+        // 5. Parse split payment clauses & receiving wallets from remaining text ($work)
+        // Remove source "dari <costWallet>" token so it isn't parsed as a receiving payment!
+        $payScanText = $work;
+        if ($costWallet) {
+            $costTerms = collect($costWallet->aliases ?? [])->push(mb_strtolower($costWallet->name))->filter()->unique();
+            foreach ($costTerms as $ct) {
+                $payScanText = preg_replace('/\b(?:dari|pakai\s+modal|modal)\s+'.preg_quote((string) $ct, '/').'\b/u', '', $payScanText) ?? $payScanText;
+            }
+        }
+
+        // Remove product code from $payScanText so product numbers (e.g. "S15" or "20rb" denomination after "tsel 20rb")
+        if ($product !== null) {
+            $payScanText = preg_replace('/\b'.preg_quote(mb_strtolower($product->activeCode()), '/').'\b/u', '', $payScanText) ?? $payScanText;
+            $payScanText = preg_replace('/\b'.preg_quote(mb_strtolower($product->server_code), '/').'\b/u', '', $payScanText) ?? $payScanText;
+        }
+
+        $splitPayments = $this->extractWalletPaymentPairs($payScanText, $wallets, $costWallet);
+
+        // Clean remaining single price if sellAmount still 0:
+        // e.g. "Jual pulsa modal 20500 masuk ke dana 23000" -> splitPayments detected [DANA => 23000]!
+        if ($sellAmount === 0) {
+            if ($splitPayments !== [] && $debtorName === '' && $explicitDebtAmount === null) {
+                $sellAmount = array_sum(array_column($splitPayments, 'amount'));
+            } elseif ($product !== null && $product->sell_price !== null) {
+                $sellAmount = (int) $product->sell_price;
+            } else {
+                // Check trailing non-payment amount e.g. "jual pulsa modal 14875 17000 cash"
+                $candidateAmount = $this->extractTrailingSellAmount($payScanText, $splitPayments);
+                if ($candidateAmount > 0 && ($costAmount === 0 || $candidateAmount !== $costAmount)) {
+                    $sellAmount = $candidateAmount;
+                }
+            }
+        }
+
+        // Safety checks for incomplete sales!
+        if ($product === null && $costAmount <= 0) {
+            if ($isExplicitSaleVerb) {
+                $this->ruleRejectionMessage = 'Transaksi *jual / tarik tunai* wajib menyertakan *harga modal* atau *kode produk* agar laba dihitung akurat. Contoh: *jual pulsa modal 14875 jual 17000 cash* atau *jual S15 cash*.';
+            }
+
+            return null;
+        }
+
+        if ($sellAmount <= 0) {
+            if ($product !== null) {
+                $this->ruleRejectionMessage = "Produk *{$product->activeCode()}* ({$product->name}, modal Rp ".number_format($product->cost_price, 0, ',', '.').") belum diatur harga jualnya. Ketik harga jual (contoh: *jual {$product->activeCode()} 17000 cash*) atau atur di menu Produk & Harga.";
+            } elseif ($debtorName !== '') {
+                $this->ruleRejectionMessage = "Modal Rp ".number_format($costAmount, 0, ',', '.')." & hutang *{$debtorName}* terbaca, tetapi *harga jual* belum disebutkan. Ketik harga jualnya (contoh: *jual pulsa modal {$costAmount} jual 17000 hutang ".mb_strtolower($debtorName).'*) atau pakai kode produk.';
+            } else {
+                $this->ruleRejectionMessage = 'Harga jual belum terbaca. Contoh: *jual pulsa modal 14875 jual 17000 cash*.';
+            }
+
+            return null;
+        }
+
+        // 6. Reconcile paid wallet(s) vs debt amount
+        $sumSplits = array_sum(array_column($splitPayments, 'amount'));
+        $debtAmount = 0;
+
+        if ($debtorName !== '' || $hasDebtClause) {
+            if ($debtorName === '') {
+                $this->ruleRejectionMessage = 'Sebutkan nama penghutangnya setelah kata *hutang* (contoh: *hutang dimas*).';
+
+                return null;
+            }
+            $debtAmount = $explicitDebtAmount ?? max(0, $sellAmount - $sumSplits);
+            if ($debtAmount === 0 && $sumSplits === 0) {
+                $debtAmount = $sellAmount;
+            }
+        }
+
+        $cashExpected = $sellAmount - $debtAmount;
+        $finalPayments = [];
+        $mainWallet = null;
+
+        if ($cashExpected > 0) {
+            if ($splitPayments !== []) {
+                if ($sumSplits === $cashExpected) {
+                    $finalPayments = $splitPayments;
+                    $mainWallet = Wallet::where('user_id', $user->id)->find($splitPayments[0]['wallet_id']);
+                } elseif (count($splitPayments) === 1 && $debtAmount === 0) {
+                    $mainWallet = Wallet::where('user_id', $user->id)->find($splitPayments[0]['wallet_id']);
+                } else {
+                    $this->ruleRejectionMessage = 'Total pembayaran dompet (Rp '.number_format($sumSplits, 0, ',', '.').') tidak cocok dengan tagihan dibayar (Rp '.number_format($cashExpected, 0, ',', '.').').';
+
+                    return null;
+                }
+            } else {
+                // Pick explicit receiving wallet or fallback non-server wallet
+                $receiveCandidate = $this->detectReceivingWallet($payScanText, $wallets, $costWallet)
+                    ?? ($defaultWallet->id !== $costWallet?->id ? $defaultWallet : $nonServerWallets->first());
+
+                if ($receiveCandidate === null) {
+                    $this->ruleRejectionMessage = 'Sebutkan dompet penerima uangnya (contoh: *cash*, *dana*, atau *bca*).';
+
+                    return null;
+                }
+                $mainWallet = $receiveCandidate;
+            }
+        }
+
+        // Build clean title & match category
+        $matchedCat = $this->matchCategory($lower, $categories->where('scope', 'konter')->whereIn('type', ['sale', 'income']))
+            ?? $categories->firstWhere('type', 'sale');
+
+        if ($product !== null) {
+            $title = "{$product->activeCode()} · {$product->name}";
+        } elseif ($profitFee !== null && $firstW && $secondW && $firstW->id !== $secondW->id && $mainWallet) {
+            $prefix = str_contains($lower, 'tarik') ? 'Tarik Tunai' : 'Jual';
+            $title = "{$prefix} {$costWallet->name} → {$mainWallet->name}";
+        } else {
+            $cleaned = $this->cleanSaleTitle($rawText, $wallets);
+            $title = $cleaned !== '' ? $cleaned : 'Penjualan Konter';
+        }
+
+        if ($debtorName !== '' && $debtAmount > 0 && ! str_contains(mb_strtolower($title), mb_strtolower($debtorName))) {
+            $title = mb_substr("{$title} (Hutang {$debtorName})", 0, 175);
+        }
+
+        return [
+            'scope' => 'konter',
+            'type' => 'sale',
+            'product_id' => $product?->id,
+            'title' => $title,
+            'amount' => $sellAmount,
+            'cost_amount' => $costAmount,
+            'debt_amount' => $debtAmount,
+            'debtor_name' => $debtorName,
+            'payments' => $finalPayments,
+            'wallet_id' => $mainWallet?->id,
+            'target_wallet_id' => $costWallet?->id,
+            'category_id' => $matchedCat?->id,
+        ];
+    }
+
+    private function detectProductInText(User $user, string $rawText): ?Product
+    {
+        $tokens = preg_split('/[\s,;|\/]+/', trim($rawText)) ?: [];
+        $stopWords = [
+            'jual', 'beli', 'pulsa', 'paket', 'data', 'token', 'modal', 'm', 'j', 'untung',
+            'admin', 'laba', 'cash', 'tunai', 'dana', 'bca', 'gopay', 'ovo', 'shopeepay',
+            'server', 'ok', 'masuk', 'ke', 'dari', 'bayar', 'hutang', 'piutang', 'bon',
+            'sisanya', 'dan', 'via', 'pakai', 'di', 'rp',
+        ];
+
+        foreach ($tokens as $tok) {
+            $clean = trim($tok, ".:!?\"'()");
+            if ($clean === '' || mb_strlen($clean) < 2) {
+                continue;
+            }
+            if (in_array(mb_strtolower($clean), $stopWords, true)) {
+                continue;
+            }
+            // Skip pure numbers (e.g. "20000" or "50") unless exact match with a non-numeric code
+            if (preg_match('/^\d+(?:[.,]\d+)?(?:k|rb|ribu|jt|juta)?$/i', $clean)) {
+                continue;
+            }
+
+            $found = $this->products->findByCode($user, $clean);
+            if ($found) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Extract pairs like "cash 15rb", "dana 10rb", "masuk ke dana 23000", "25rb cash".
+     *
+     * @param  Collection<int, Wallet>  $wallets
+     * @return list<array{wallet_id: int, amount: int}>
+     */
+    private function extractWalletPaymentPairs(string $text, Collection $wallets, ?Wallet $costWallet): array
+    {
+        $pairsByWallet = [];
+        $walletAliases = [];
+
+        foreach ($wallets as $w) {
+            if ($costWallet && $w->id === $costWallet->id) {
+                continue;
+            }
+            $terms = collect($w->aliases ?? [])->push(mb_strtolower($w->name))->filter(fn ($t) => mb_strlen(trim((string) $t)) >= 2)->unique();
+            foreach ($terms as $t) {
+                $walletAliases[] = ['wallet' => $w, 'term' => trim((string) $t)];
+            }
+        }
+
+        // Sort longer aliases first so "order kuota" matches before "ok"
+        usort($walletAliases, fn ($a, $b) => mb_strlen($b['term']) <=> mb_strlen($a['term']));
+
+        $escapedTerms = array_map(fn ($i) => preg_quote($i['term'], '/'), $walletAliases);
+        if ($escapedTerms === []) {
+            return [];
+        }
+
+        $termRegex = implode('|', $escapedTerms);
+
+        // Direction 1: "<wallet> <amount>" e.g. "cash 15rb", "dana 23000", "masuk ke dana 23000"
+        if (preg_match_all('/\b('.$termRegex.')\s+(?:sebesar\s+|rp\s*)?(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/iu', $text, $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $m) {
+                $w = $this->findExactWalletByToken($wallets, $m[1]);
+                $amt = $this->parseAmountToken($m[2], $m[3] ?? '');
+                if ($w && $amt >= 500) {
+                    $pairsByWallet[$w->id] = ($pairsByWallet[$w->id] ?? 0) + $amt;
+                }
+            }
+        }
+
+        // Direction 2 (only if Direction 1 didn't hit): "<amount> <wallet>" e.g. "bayar 25rb cash"
+        if ($pairsByWallet === [] && preg_match_all('/\b(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\s+(?:ke\s+|masuk\s+(?:ke\s+)?|via\s+|pakai\s+)?('.$termRegex.')\b/iu', $text, $matches2, PREG_SET_ORDER)) {
+            foreach ($matches2 as $m) {
+                $w = $this->findExactWalletByToken($wallets, $m[3]);
+                $amt = $this->parseAmountToken($m[1], $m[2] ?? '');
+                if ($w && $amt >= 500) {
+                    $pairsByWallet[$w->id] = ($pairsByWallet[$w->id] ?? 0) + $amt;
+                }
+            }
+        }
+
+        $result = [];
+        foreach ($pairsByWallet as $walletId => $amount) {
+            $result[] = ['wallet_id' => $walletId, 'amount' => $amount];
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  Collection<int, Wallet>  $wallets
+     * @param  list<array{wallet_id: int, amount: int}>  $splitPayments
+     */
+    private function extractTrailingSellAmount(string $text, array $splitPayments): int
+    {
+        if (preg_match_all('/(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $text, $matches, PREG_SET_ORDER)) {
+            $splitAmounts = array_column($splitPayments, 'amount');
+            foreach (array_reverse($matches) as $m) {
+                $val = $this->parseAmountToken($m[1], $m[2] ?? '');
+                if ($val >= 500 && ! in_array($val, $splitAmounts, true)) {
+                    return $val;
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * @param  Collection<int, Wallet>  $wallets
+     */
+    private function detectReceivingWallet(string $text, Collection $wallets, ?Wallet $costWallet): ?Wallet
+    {
+        if (preg_match('/\b(?:masuk(?:\s+ke)?|bayar(?:\s+(?:ke|pakai))?|terima(?:\s+di)?|ke)\s+([a-z0-9]+)\b/u', $text, $m)) {
+            $found = $this->findExactWalletByToken($wallets, $m[1]);
+            if ($found && (! $costWallet || $found->id !== $costWallet->id || ! $found->is_server_balance)) {
+                return $found;
+            }
+        }
+
+        [$first, $second] = $this->detectWallets($text, $wallets);
+        foreach ([$second, $first] as $cand) {
+            if ($cand && (! $costWallet || $cand->id !== $costWallet->id || ! $cand->is_server_balance)) {
+                return $cand;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  Collection<int, Wallet>  $wallets
+     */
+    private function findExactWalletByToken(Collection $wallets, string $token): ?Wallet
+    {
+        foreach ($wallets as $wallet) {
+            if ($this->walletMatchesTerm($wallet, $token)) {
+                return $wallet;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -638,9 +1185,8 @@ class WhatsappBotService
     /**
      * @return array{int, int}|null [costAmount, sellAmount]
      */
-    private function extractModalAndJual(string $lower): ?array
+    private function extractCompactModalJualPair(string $lower): ?array
     {
-        // Explicit "m <modal> j <jual>" or "modal <modal> jual <jual>"
         if (preg_match('/\bm(?:odal)?\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\s*(?:\/|\s)+j(?:ual)?\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $lower, $m)) {
             $cost = $this->parseAmountToken($m[1], $m[2] ?? '');
             $sell = $this->parseAmountToken($m[3], $m[4] ?? '');
@@ -649,7 +1195,6 @@ class WhatsappBotService
             }
         }
 
-        // Compact konter pattern: "<product> <nominal> <modal> <jual>" or "<modal>/<jual>" e.g. "token 50 50300 53000 dana"
         if (preg_match('/\b(\d{4,7}|\d+(?:[.,]\d+)?\s*(?:rb|ribu|k))\s*(?:\/|\s)\s*(\d{4,7}|\d+(?:[.,]\d+)?\s*(?:rb|ribu|k))\b/u', $lower, $m)) {
             if (preg_match('/^(\d+(?:[.,]\d+)?)\s*(rb|ribu|k)?$/u', trim($m[1]), $m1)
                 && preg_match('/^(\d+(?:[.,]\d+)?)\s*(rb|ribu|k)?$/u', trim($m[2]), $m2)) {
@@ -666,31 +1211,37 @@ class WhatsappBotService
 
     private function extractSingleAmount(string $lower): int
     {
+        return $this->extractSingleAmountWithToken($lower)[0];
+    }
+
+    /**
+     * @return array{0: int, 1: string}
+     */
+    private function extractSingleAmountWithToken(string $lower): array
+    {
         if (preg_match_all('/(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $lower, $matches, PREG_SET_ORDER)) {
-            // Prefer tokens that carry a unit (rb/jt/k) or values >= 500
             foreach ($matches as $m) {
                 $unit = $m[2] ?? '';
                 $val = $this->parseAmountToken($m[1], $unit);
                 if ($unit !== '' && $val > 0) {
-                    return $val;
+                    return [$val, $m[0]];
                 }
             }
 
             foreach (array_reverse($matches) as $m) {
                 $val = $this->parseAmountToken($m[1], $m[2] ?? '');
                 if ($val >= 500) {
-                    return $val;
+                    return [$val, $m[0]];
                 }
             }
         }
 
-        return 0;
+        return [0, ''];
     }
 
     private function parseAmountToken(string $num, string $unit): int
     {
         $clean = str_replace(',', '.', $num);
-        // Handle Indonesian thousands dot like 20.000
         if (preg_match('/^\d{1,3}(?:\.\d{3})+$/', $num) && $unit === '') {
             return (int) str_replace('.', '', $num);
         }
@@ -721,8 +1272,11 @@ class WhatsappBotService
      */
     private function cleanSaleTitle(string $raw, Collection $wallets): string
     {
-        $title = preg_replace('/\bm(?:odal)?\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\s*(?:\/|\s)+j(?:ual)?\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/iu', '', $raw) ?? $raw;
-        $title = preg_replace('/\b\d{4,7}\s*(?:\/|\s)\s*\d{4,7}\b/u', '', $title) ?? $title;
+        $title = preg_replace('/\bm(?:odal)?\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/iu', '', $raw) ?? $raw;
+        $title = preg_replace('/\b(?:harga\s+)?j(?:ual)?\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/iu', '', $title) ?? $title;
+        $title = preg_replace('/\b(?:untung|admin|laba|fee|komisi)\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/iu', '', $title) ?? $title;
+        $title = preg_replace('/\b(?:sisanya\s+)?(?:masuk(?:\s+ke)?\s+)?(?:hutang|ngutang|bon|kasbon)\s+[a-z0-9._-]+(?:\s+\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?)?/iu', '', $title) ?? $title;
+        $title = preg_replace('/\b\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/iu', '', $title) ?? $title;
         $title = $this->stripWalletAndFillerWords($title, $wallets);
 
         return $title !== '' ? mb_ucfirst($title) : 'Penjualan Konter';
@@ -733,7 +1287,7 @@ class WhatsappBotService
      */
     private function stripWalletAndFillerWords(string $title, Collection $wallets): string
     {
-        $wordsToStrip = ['pakai', 'via', 'lewat', 'masuk', 'dari', 'ke', 'ambil', 'di'];
+        $wordsToStrip = ['pakai', 'via', 'lewat', 'masuk', 'dari', 'ke', 'ambil', 'di', 'bayar', 'dan', 'sisanya'];
         foreach ($wallets as $wallet) {
             foreach ($wallet->aliases ?? [] as $alias) {
                 $wordsToStrip[] = preg_quote(trim((string) $alias), '/');
@@ -748,7 +1302,7 @@ class WhatsappBotService
 
     private function formatSuccessReply(Transaction $tx): string
     {
-        $tx->loadMissing(['wallet', 'targetWallet', 'category']);
+        $tx->loadMissing(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt']);
 
         $lines = [
             '✅ *Tercatat!* ('.strtoupper($tx->scope).' · '.$tx->sourceLabel().')',
@@ -756,121 +1310,56 @@ class WhatsappBotService
             '• Kategori: '.($tx->category?->name ?? '-'),
         ];
 
+        $touchedWallets = collect();
+
         if ($tx->type === 'sale') {
-            $lines[] = '• Harga Jual: Rp '.number_format($tx->amount, 0, ',', '.').' → '.($tx->wallet?->name ?? '-');
-            if ($tx->cost_amount > 0) {
-                $lines[] = '• Modal: Rp '.number_format($tx->cost_amount, 0, ',', '.').' (Laba: *+Rp '.number_format($tx->profitAmount(), 0, ',', '.').'*)';
+            $paidDesc = [];
+            if ($tx->payments->isNotEmpty()) {
+                foreach ($tx->payments as $p) {
+                    $paidDesc[] = ($p->wallet?->name ?? 'Dompet').' Rp '.number_format($p->amount, 0, ',', '.');
+                    if ($p->wallet) {
+                        $touchedWallets->put($p->wallet->id, $p->wallet);
+                    }
+                }
+            } elseif (($tx->amount - $tx->debt_amount) > 0 && $tx->wallet) {
+                $paidDesc[] = $tx->wallet->name;
+                $touchedWallets->put($tx->wallet->id, $tx->wallet);
+            }
+
+            $destText = $paidDesc !== [] ? implode(' + ', $paidDesc) : 'Piutang';
+            $lines[] = '• Harga Jual: Rp '.number_format($tx->amount, 0, ',', '.')." → {$destText}";
+
+            if ($tx->cost_amount !== 0) {
+                $profit = $tx->profitAmount();
+                $sign = $profit >= 0 ? '+' : '-';
+                $lines[] = '• Modal: Rp '.number_format($tx->cost_amount, 0, ',', '.')." (Laba: *{$sign}Rp ".number_format(abs($profit), 0, ',', '.').'*)';
+            }
+            if ($tx->debt_amount > 0 && $tx->debt) {
+                $lines[] = "• Hutang (*{$tx->debt->debtor_name}*): Rp ".number_format($tx->debt_amount, 0, ',', '.').' (Belum masuk kas)';
             }
         } elseif ($tx->type === 'transfer') {
             $lines[] = '• Transfer: '.($tx->wallet?->name ?? '-').' → '.($tx->targetWallet?->name ?? '-');
             $lines[] = '• Nominal: Rp '.number_format($tx->amount, 0, ',', '.');
+            if ($tx->wallet) {
+                $touchedWallets->put($tx->wallet->id, $tx->wallet);
+            }
         } else {
             $sign = $tx->type === 'income' ? '+' : '-';
             $lines[] = "• Nominal: {$sign}Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? '-').')';
+            if ($tx->wallet) {
+                $touchedWallets->put($tx->wallet->id, $tx->wallet);
+            }
         }
 
-        if ($tx->wallet) {
-            $lines[] = '• Saldo '.($tx->wallet->name).': Rp '.number_format($tx->wallet->balance, 0, ',', '.');
+        if (in_array($tx->type, ['sale', 'transfer'], true) && $tx->targetWallet) {
+            $touchedWallets->put($tx->targetWallet->id, $tx->targetWallet);
         }
-        if (in_array($tx->type, ['sale', 'transfer'], true) && $tx->targetWallet && $tx->targetWallet->id !== $tx->wallet?->id) {
-            $lines[] = '• Saldo '.($tx->targetWallet->name).': Rp '.number_format($tx->targetWallet->balance, 0, ',', '.');
+
+        foreach ($touchedWallets as $tw) {
+            $lines[] = '• Saldo '.($tw->name).': Rp '.number_format($tw->balance, 0, ',', '.');
         }
 
         return implode("\n", $lines);
-    }
-
-    /**
-     * Parse cross-wallet sales such as "Jual dana 15k masuk ke cash untung 3k"
-     * where one wallet funds the modal/principal and another receives modal + profit.
-     *
-     * @param  Collection<int, Wallet>  $wallets
-     * @param  Collection<int, Category>  $categories
-     * @return array<string, mixed>|null
-     */
-    private function tryParseCrossWalletSale(
-        string $lower,
-        Collection $wallets,
-        Collection $categories,
-        ?Wallet $sourceWallet,
-        ?Wallet $destWallet,
-        ?Wallet $serverWallet
-    ): ?array {
-        $isSaleVerb = (bool) preg_match('/\b(jual|top\s?up|isi\s?saldo|kirim|tarik\s?tunai|gestun)\b/u', $lower);
-        $hasProfitWord = (bool) preg_match('/\b(untung|admin|laba|fee|komisi)\b/u', $lower);
-
-        if (! $isSaleVerb && ! $hasProfitWord) {
-            return null;
-        }
-
-        $w1 = $sourceWallet;
-        $w2 = $destWallet;
-        if ($w1 !== null && $w2 === null && $serverWallet && $w1->id !== $serverWallet->id && $hasProfitWord) {
-            $w2 = $serverWallet;
-        }
-
-        if ($w1 === null || $w2 === null || $w1->id === $w2->id) {
-            return null;
-        }
-
-        $costAmount = 0;
-        $sellAmount = 0;
-
-        if (preg_match('/\b(?:untung|admin|laba|fee|komisi)\s*(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $lower, $feeMatch)) {
-            $fee = $this->parseAmountToken($feeMatch[1], $feeMatch[2] ?? '');
-            $withoutFee = trim((string) preg_replace('/\b(?:untung|admin|laba|fee|komisi)\s*\d+(?:[.,]\d+)?\s*(?:jt|juta|rb|ribu|k)?\b/u', '', $lower, 1));
-            $principal = $this->extractSingleAmount($withoutFee);
-
-            if ($principal > 0 && $fee >= 0) {
-                $costAmount = $principal;
-                $sellAmount = $principal + $fee;
-            }
-        } elseif ($isSaleVerb && preg_match_all('/(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/u', $lower, $allNums, PREG_SET_ORDER) && count($allNums) >= 2) {
-            $nums = array_values(array_filter(array_map(
-                fn ($m) => $this->parseAmountToken($m[1], $m[2] ?? ''),
-                $allNums
-            ), fn ($v) => $v >= 500));
-
-            if (count($nums) >= 2 && $nums[1] >= $nums[0]) {
-                $costAmount = $nums[0];
-                $sellAmount = $nums[1];
-            }
-        }
-
-        if ($costAmount <= 0 || $sellAmount <= 0) {
-            return null;
-        }
-
-        // Resolve receiving wallet: prefer whichever wallet immediately follows "masuk ke / masuk / bayar ke / ke"
-        $receiveWallet = $w2;
-        $costWallet = $w1;
-        if (preg_match('/\b(?:masuk(?:\s+ke)?|bayar(?:\s+(?:ke|pakai))?|terima(?:\s+di)?|ke)\s+([a-z0-9]+)/u', $lower, $dirMatch)) {
-            $dirWord = $dirMatch[1];
-            $matchesW1 = $this->walletMatchesTerm($w1, $dirWord);
-            $matchesW2 = $this->walletMatchesTerm($w2, $dirWord);
-            if ($matchesW1 && ! $matchesW2) {
-                $receiveWallet = $w1;
-                $costWallet = $w2;
-            } elseif ($matchesW2 && ! $matchesW1) {
-                $receiveWallet = $w2;
-                $costWallet = $w1;
-            }
-        }
-
-        $matchedCat = $this->matchCategory($lower, $categories->where('scope', 'konter')->whereIn('type', ['sale', 'income']))
-            ?? $categories->firstWhere('type', 'sale');
-
-        $prefix = str_contains($lower, 'tarik') ? 'Tarik Tunai' : 'Jual';
-
-        return [
-            'scope' => 'konter',
-            'type' => 'sale',
-            'title' => "{$prefix} {$costWallet->name} → {$receiveWallet->name}",
-            'amount' => $sellAmount,
-            'cost_amount' => $costAmount,
-            'wallet_id' => $receiveWallet->id,
-            'target_wallet_id' => $costWallet->id,
-            'category_id' => $matchedCat?->id,
-        ];
     }
 
     private function walletMatchesTerm(Wallet $wallet, string $term): bool
@@ -896,7 +1385,7 @@ class WhatsappBotService
     /**
      * @param  array<string, mixed>  $payload
      */
-    private function formatPreviewReply(array $payload, string $walletName, string $catName, string $source): string
+    private function formatPreviewReply(array $payload, string $walletName, string $catName, string $source, User $user): string
     {
         $lines = [
             '🔍 *Preview Parsing* ('.$source.' · '.strtoupper((string) $payload['scope']).' / '.$payload['type'].')',
@@ -908,6 +1397,19 @@ class WhatsappBotService
         if (($payload['type'] ?? '') === 'sale' && ! empty($payload['cost_amount'])) {
             $profit = (int) $payload['amount'] - (int) $payload['cost_amount'];
             $lines[] = '• Modal Server: Rp '.number_format((int) $payload['cost_amount'], 0, ',', '.').' · Laba: +Rp '.number_format($profit, 0, ',', '.');
+        }
+
+        if (! empty($payload['payments'])) {
+            $parts = [];
+            foreach ($payload['payments'] as $p) {
+                $wn = Wallet::where('user_id', $user->id)->find($p['wallet_id'])?->name ?? 'Dompet';
+                $parts[] = "{$wn}: Rp ".number_format((int) $p['amount'], 0, ',', '.');
+            }
+            $lines[] = '• Split Pembayaran: '.implode(' + ', $parts);
+        }
+
+        if (! empty($payload['debt_amount']) && ! empty($payload['debtor_name'])) {
+            $lines[] = '• Hutang ('.$payload['debtor_name'].'): Rp '.number_format((int) $payload['debt_amount'], 0, ',', '.');
         }
 
         return implode("\n", $lines);

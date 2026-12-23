@@ -70,6 +70,13 @@
                     @if ($summary['server_balance'] > 0)
                         <div class="text-[10.5px] text-muted mt-0.5 font-mono-num">Termasuk server: Rp {{ number_format($summary['server_balance'], 0, ',', '.') }}</div>
                     @endif
+                    @if ($summary['open_receivable'] > 0)
+                        <div class="text-[10.5px] mt-0.5 font-mono-num">
+                            <a href="{{ route('debts.index') }}" class="font-semibold text-amber-700 dark:text-amber-300 no-underline hover:underline">
+                                + Piutang pelanggan (terpisah): Rp {{ number_format($summary['open_receivable'], 0, ',', '.') }} →
+                            </a>
+                        </div>
+                    @endif
                 </div>
             </article>
 

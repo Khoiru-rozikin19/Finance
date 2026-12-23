@@ -127,7 +127,9 @@
                             'transfer' => 'text-blue-700 dark:text-blue-400',
                             default => 'text-rose-700 dark:text-rose-400',
                         };
-                        $walletDisplay = $tx->wallet?->name ?? '-';
+                        $walletDisplay = $tx->payments->isNotEmpty()
+                            ? $tx->payments->map(fn ($p) => ($p->wallet?->name ?? '-').' Rp '.number_format($p->amount, 0, ',', '.'))->implode(' + ')
+                            : ($tx->wallet?->name ?? ($tx->debt_amount > 0 ? 'Full Hutang' : '-'));
                         if ($tx->type === 'transfer' && $tx->targetWallet) {
                             $walletDisplay .= ' → '.$tx->targetWallet->name;
                         }
@@ -156,6 +158,12 @@
                             <div>{{ $walletDisplay }}</div>
                             @if ($tx->type === 'sale' && $tx->targetWallet)
                                 <div class="text-[10.5px] text-muted">Modal: {{ $tx->targetWallet->name }}</div>
+                            @endif
+                            @if ($tx->debt_amount > 0 && $tx->debt)
+                                <div class="text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                                    Hutang {{ $tx->debt->debtor_name }}: Rp {{ number_format($tx->debt_amount, 0, ',', '.') }}
+                                    @if ($tx->debt->isPaid()) (Lunas) @endif
+                                </div>
                             @endif
                         </td>
                         <td class="font-mono-num text-[13px] font-bold whitespace-nowrap {{ $amtColor }}">

@@ -36,7 +36,7 @@ class TransactionController extends Controller
         $totalProfit = (int) $summaryRows->where('type', 'sale')->sum(fn ($t) => (int) $t->amount - (int) $t->cost_amount);
 
         $transactions = $query
-            ->with(['wallet', 'targetWallet', 'category'])
+            ->with(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt'])
             ->latest('transacted_at')
             ->latest('id')
             ->paginate(15)
@@ -65,9 +65,8 @@ class TransactionController extends Controller
 
     public function store(Request $request, LedgerService $ledger): RedirectResponse
     {
-        $validated = $this->validateTransactionPayload($request);
-
         try {
+            $validated = $this->validateTransactionPayload($request);
             $tx = $ledger->recordTransaction($request->user(), $validated);
         } catch (InvalidArgumentException $e) {
             return redirect()->back()->withInput()->withErrors(['target_wallet_id' => $e->getMessage()]);
@@ -84,9 +83,8 @@ class TransactionController extends Controller
             abort(403);
         }
 
-        $validated = $this->validateTransactionPayload($request);
-
         try {
+            $validated = $this->validateTransactionPayload($request);
             $tx = $ledger->updateTransaction($request->user(), $transaction, $validated);
         } catch (InvalidArgumentException $e) {
             return redirect()->back()->withInput()->withErrors(['target_wallet_id' => $e->getMessage()]);
@@ -184,28 +182,53 @@ class TransactionController extends Controller
     {
         $userId = $request->user()->id;
 
-        return $request->validate([
+        $validated = $request->validate([
             'scope' => ['required', Rule::in(['pribadi', 'konter'])],
             'type' => ['required', Rule::in(['income', 'expense', 'transfer', 'sale'])],
-            'wallet_id' => ['required', Rule::exists('wallets', 'id')->where('user_id', $userId)],
+            'wallet_id' => ['nullable', Rule::exists('wallets', 'id')->where('user_id', $userId)],
+            'split_wallet_id' => ['nullable', Rule::exists('wallets', 'id')->where('user_id', $userId)],
+            'split_amount' => ['nullable', 'integer', 'min:0'],
             'target_wallet_id' => [
                 'nullable',
                 Rule::requiredIf(fn () => $request->input('type') === 'transfer'),
                 Rule::exists('wallets', 'id')->where('user_id', $userId),
             ],
             'category_id' => ['nullable', Rule::exists('categories', 'id')->where('user_id', $userId)],
+            'product_id' => ['nullable', Rule::exists('products', 'id')->where('user_id', $userId)],
             'title' => ['required', 'string', 'max:180'],
             'amount' => ['required', 'integer', 'min:1'],
-            'cost_amount' => ['nullable', 'integer', 'min:0'],
+            'cost_amount' => ['nullable', 'integer'],
+            'debt_amount' => ['nullable', 'integer', 'min:0'],
+            'debtor_name' => ['nullable', 'string', 'max:120'],
             'transacted_at' => ['nullable', 'date'],
             'notes' => ['nullable', 'string', 'max:500'],
         ], [
             'title.required' => 'Keterangan transaksi wajib diisi.',
             'amount.required' => 'Nominal wajib diisi.',
             'amount.min' => 'Nominal minimal Rp 1.',
-            'wallet_id.required' => 'Dompet wajib dipilih.',
             'target_wallet_id.required' => 'Dompet tujuan transfer wajib dipilih.',
         ]);
+
+        $amount = (int) $validated['amount'];
+        $debtAmount = (int) ($validated['debt_amount'] ?? 0);
+        $cashExpected = $amount - $debtAmount;
+        $splitWalletId = ! empty($validated['split_wallet_id']) ? (int) $validated['split_wallet_id'] : null;
+        $splitAmount = (int) ($validated['split_amount'] ?? 0);
+
+        if ($splitWalletId && $splitAmount > 0 && ! empty($validated['wallet_id'])) {
+            $firstAmount = $cashExpected - $splitAmount;
+            if ($firstAmount < 0) {
+                throw new InvalidArgumentException('Nominal split dompet kedua melebihi jumlah yang dibayar pelanggan.');
+            }
+            $payments = [];
+            if ($firstAmount > 0) {
+                $payments[] = ['wallet_id' => (int) $validated['wallet_id'], 'amount' => $firstAmount];
+            }
+            $payments[] = ['wallet_id' => $splitWalletId, 'amount' => $splitAmount];
+            $validated['payments'] = $payments;
+        }
+
+        return $validated;
     }
 
     /**

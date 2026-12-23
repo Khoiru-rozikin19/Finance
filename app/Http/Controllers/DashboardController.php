@@ -37,6 +37,14 @@ class DashboardController extends Controller
 
         $totalBalance = (int) $wallets->sum('balance');
         $serverBalance = (int) $wallets->where('is_server_balance', true)->sum('balance');
+        $openReceivable = (int) $user->debts()
+            ->where('type', 'receivable')
+            ->whereIn('status', ['unpaid', 'partial'])
+            ->sum('remaining_amount');
+        $openPayable = (int) $user->debts()
+            ->where('type', 'payable')
+            ->whereIn('status', ['unpaid', 'partial'])
+            ->sum('remaining_amount');
 
         $periodQuery = $user->transactions()
             ->where('transacted_at', '>=', $startAt);
@@ -115,7 +123,7 @@ class DashboardController extends Controller
 
         // Latest transactions
         $transactions = $user->transactions()
-            ->with(['wallet', 'targetWallet', 'category'])
+            ->with(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt'])
             ->when($scope !== 'all', fn ($q) => $q->where('scope', $scope))
             ->latest('transacted_at')
             ->limit(15)
@@ -175,6 +183,8 @@ class DashboardController extends Controller
             'summary' => [
                 'total_balance' => $totalBalance,
                 'server_balance' => $serverBalance,
+                'open_receivable' => $openReceivable,
+                'open_payable' => $openPayable,
                 'income_period' => $incomePeriod,
                 'expense_period' => $expensePeriod,
                 'konter_net_profit' => $konterNetProfit,
