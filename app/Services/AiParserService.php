@@ -151,6 +151,9 @@ class AiParserService
         foreach ($candidates as $index => $profile) {
             $this->lastError = null;
             $this->lastQuotaOrNetworkError = false;
+            if ($index > 0) {
+                $this->tools->resetTurnTracking();
+            }
             $attemptTools = [];
 
             if ($profile->provider === 'gemini') {
@@ -340,8 +343,8 @@ PROMPT;
 
             if (! $response->successful()) {
                 $status = $response->status();
-                $this->lastQuotaOrNetworkError = in_array($status, [429, 500, 502, 503, 504], true);
                 $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
+                $this->lastQuotaOrNetworkError = $this->isQuotaOrTransientError($status, $apiMessage);
                 $this->lastError = "Gemini HTTP {$status}: ".mb_substr($apiMessage, 0, 180);
 
                 return null;
@@ -419,11 +422,6 @@ PROMPT;
     }
 
     /**
-     * @param  list<array<string, mixed>>  $declarations
-     * @param  list<array{role: string, text: string}>  $history
-     * @param  list<string>  $usedTools
-     */
-    /**
      * Unified OpenAI-compatible Chat Completions + Function Calling loop
      * supporting Groq (Llama 3.3), DeepSeek API, and OpenRouter (DeepSeek V4.1 Flash, etc.).
      *
@@ -498,8 +496,8 @@ PROMPT;
 
             if (! $response->successful()) {
                 $status = $response->status();
-                $this->lastQuotaOrNetworkError = in_array($status, [429, 500, 502, 503, 504], true);
                 $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
+                $this->lastQuotaOrNetworkError = $this->isQuotaOrTransientError($status, $apiMessage);
                 $this->lastError = "{$providerName} HTTP {$status}: ".mb_substr($apiMessage, 0, 180);
 
                 return null;
@@ -541,6 +539,15 @@ PROMPT;
         $this->lastError = 'Asisten AI melebihi batas langkah pemanggilan tool.';
 
         return null;
+    }
+
+    private function isQuotaOrTransientError(int $status, string $apiMessage): bool
+    {
+        if (in_array($status, [429, 500, 502, 503, 504], true)) {
+            return true;
+        }
+
+        return (bool) preg_match('/quota|resource_exhausted|rate.?limit|exceeded|limit reached|overloaded/i', $apiMessage);
     }
 
     /**

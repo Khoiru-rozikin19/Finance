@@ -708,6 +708,24 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    const renderFetchedModelChips = (listEl, models, targetInputId) => {
+        listEl.innerHTML = '';
+        (models || []).forEach((modelId) => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'm3-chip min-h-7 px-2.5 text-[11px] font-mono-num';
+            chip.textContent = modelId;
+            chip.addEventListener('click', () => {
+                const input = document.getElementById(targetInputId);
+                if (input) input.value = modelId;
+            });
+            listEl.appendChild(chip);
+        });
+    };
+
+    const createProfileFetchBtn = document.getElementById('apc-fetch-models-btn');
+    const createProfileModelsList = document.getElementById('apc-models-list');
+
     // Multi-Model AI Profiles Presets & Edit Dialog
     document.querySelectorAll('[data-ai-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -717,11 +735,45 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('apc-label').value = btn.dataset.label || '';
             document.getElementById('apc-provider').value = btn.dataset.provider || 'groq';
             document.getElementById('apc-model').value = btn.dataset.model || '';
+            if (createProfileModelsList) createProfileModelsList.innerHTML = '';
             const keyEl = document.getElementById('apc-key');
             if (keyEl) keyEl.value = '';
             dialog.showModal();
             keyEl?.focus();
         });
+    });
+
+    createProfileFetchBtn?.addEventListener('click', async () => {
+        const previewUrl = createProfileFetchBtn.dataset.previewModelsUrl;
+        const provider = document.getElementById('apc-provider')?.value || '';
+        const apiKey = document.getElementById('apc-key')?.value?.trim() || '';
+        const csrfToken = createProfileFetchBtn.closest('form')?.querySelector('input[name="_token"]')?.value || '';
+        if (!previewUrl || !createProfileModelsList) return;
+        if (!apiKey) {
+            createProfileModelsList.innerHTML = '<span class="text-rose-700 dark:text-rose-400">Tempel API Key dulu di atas sebelum cek model.</span>';
+            return;
+        }
+
+        createProfileModelsList.innerHTML = '<span class="text-muted">Mengambil daftar model dari API...</span>';
+        try {
+            const res = await fetch(previewUrl, {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({ provider, api_key: apiKey }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+                createProfileModelsList.innerHTML = `<span class="text-rose-700 dark:text-rose-400">${data.error || 'Gagal mengambil model.'}</span>`;
+                return;
+            }
+            renderFetchedModelChips(createProfileModelsList, data.models, 'apc-model');
+        } catch {
+            createProfileModelsList.innerHTML = '<span class="text-rose-700 dark:text-rose-400">Koneksi ke server gagal.</span>';
+        }
     });
 
     const editProfileFetchBtn = document.getElementById('ape-fetch-models-btn');
@@ -760,18 +812,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 editProfileModelsList.innerHTML = `<span class="text-rose-700 dark:text-rose-400">${data.error || 'Gagal mengambil model.'}</span>`;
                 return;
             }
-            editProfileModelsList.innerHTML = '';
-            (data.models || []).forEach((modelId) => {
-                const chip = document.createElement('button');
-                chip.type = 'button';
-                chip.className = 'm3-chip min-h-7 px-2.5 text-[11px] font-mono-num';
-                chip.textContent = modelId;
-                chip.addEventListener('click', () => {
-                    const input = document.getElementById('ape-model');
-                    if (input) input.value = modelId;
-                });
-                editProfileModelsList.appendChild(chip);
-            });
+            renderFetchedModelChips(editProfileModelsList, data.models, 'ape-model');
         } catch {
             editProfileModelsList.innerHTML = '<span class="text-rose-700 dark:text-rose-400">Koneksi ke server gagal.</span>';
         }

@@ -405,12 +405,8 @@ class WhatsappBotService
     {
         $reply = (string) ($aiResult['reply'] ?? '');
 
-        if (! empty($aiResult['was_fallback'])) {
-            return $reply."\n\n_⚡ Dialihkan otomatis ke {$aiResult['model_label']} (@{$aiResult['model_alias']})_";
-        }
-
-        if ($wasForced) {
-            return $reply."\n\n_🤖 Dijawab oleh {$aiResult['model_label']} (@{$aiResult['model_alias']})_";
+        if (! empty($aiResult['was_fallback']) || $wasForced) {
+            return $reply."\n\n_Dijawab oleh {$aiResult['model_label']} (@{$aiResult['model_alias']})_";
         }
 
         return $reply;

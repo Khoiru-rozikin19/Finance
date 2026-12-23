@@ -213,14 +213,16 @@ class StageFiveMultiModelAiTest extends TestCase
                 'choices' => [[
                     'message' => [
                         'role' => 'assistant',
-                        'content' => 'Halo Kin, dibantu Llama ya karena Gemini sedang limit.',
+                        'content' => 'Halo Kin, saldo kas kamu aman!',
                     ],
                 ]],
             ], 200),
         ]);
 
         $res = $bot->handleIncomingMessage($user, '628111111111', 'analisa pengeluaran hari ini');
-        $this->assertStringContainsString('Dialihkan otomatis ke Llama 3.3 70B (Groq)', $res['reply']);
+        $this->assertStringContainsString('_Dijawab oleh Llama 3.3 70B (Groq) (@llama)_', $res['reply']);
+        $this->assertStringNotContainsString('limit', mb_strtolower($res['reply']));
+        $this->assertStringNotContainsString('Dialihkan', $res['reply']);
 
         // Part B: Switch default to Llama (non-vision), send an image -> auto-routes to Gemini!
         $bot->handleIncomingMessage($user, '628111111111', '/ai llama');
@@ -282,5 +284,82 @@ class StageFiveMultiModelAiTest extends TestCase
 
             return is_array($nameType) && in_array('string', $nameType, true) && in_array('null', $nameType, true);
         });
+    }
+
+    public function test_silent_fallback_across_multiple_gemini_keys_and_preview_models_endpoint(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+
+        $user->whatsappSetting->update([
+            'ai_mode' => 'finance',
+            'ai_enabled' => true,
+            'ai_provider' => 'gemini',
+            'ai_model' => 'gemini-3.5-flash-lite',
+            'ai_api_key' => 'AQ.Key1',
+        ]);
+
+        AiProfile::create([
+            'user_id' => $user->id,
+            'alias' => 'gemini',
+            'label' => 'Gemini 3.5 Flash Lite',
+            'provider' => 'gemini',
+            'model' => 'gemini-3.5-flash-lite',
+            'api_key' => 'AQ.Key1',
+            'supports_vision' => true,
+            'is_default' => true,
+            'is_active' => true,
+            'sort_order' => 1,
+        ]);
+
+        AiProfile::create([
+            'user_id' => $user->id,
+            'alias' => 'gemini2',
+            'label' => 'Gemini 3.5 Flash Lite',
+            'provider' => 'gemini',
+            'model' => 'gemini-3.5-flash-lite',
+            'api_key' => 'AQ.Key2',
+            'supports_vision' => true,
+            'is_default' => false,
+            'is_active' => true,
+            'sort_order' => 2,
+        ]);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.Key1' => Http::response([
+                'error' => ['message' => 'Resource has been exhausted (e.g. check quota).'],
+            ], 429),
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.Key2' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'role' => 'model',
+                        'parts' => [['text' => 'Siap Kin, saldo Cash kamu aman Rp 1.150.000!']],
+                    ],
+                ]],
+            ], 200),
+            'https://generativelanguage.googleapis.com/v1beta/models?key=AQ.PreviewKey' => Http::response([
+                'models' => [
+                    ['name' => 'models/gemini-3.5-flash-lite', 'supportedGenerationMethods' => ['generateContent']],
+                ],
+            ], 200),
+        ]);
+
+        $bot = app(WhatsappBotService::class);
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'cek saldo cash dong');
+
+        $this->assertSame('chat', $res['status']);
+        $this->assertStringContainsString('1.150.000', $res['reply']);
+        $this->assertStringContainsString('Dijawab oleh Gemini 3.5 Flash Lite (@gemini2)', $res['reply']);
+        $this->assertStringNotContainsString('limit', mb_strtolower($res['reply']));
+
+        // Test previewModels endpoint for adding a new API key before saving
+        $this->actingAs($user)
+            ->postJson(route('whatsapp.profiles.previewModels'), [
+                'provider' => 'gemini',
+                'api_key' => 'AQ.PreviewKey',
+            ])
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonFragment(['gemini-3.5-flash-lite']);
     }
 }

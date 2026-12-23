@@ -511,6 +511,18 @@
                     <input id="apc-key" name="api_key" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-lpignore="true" placeholder="Tempel API Key (gsk_... / AIza... / sk-...)" class="m3-input min-h-10 py-2 text-sm font-mono-num masked-secret">
                 </div>
 
+                <div class="space-y-1.5">
+                    <button
+                        id="apc-fetch-models-btn"
+                        type="button"
+                        data-preview-models-url="{{ route('whatsapp.profiles.previewModels') }}"
+                        class="m3-chip min-h-8 px-3 text-[11px]"
+                    >
+                        🔍 Cek Model Tersedia di API Key Ini
+                    </button>
+                    <div id="apc-models-list" class="flex flex-wrap gap-1.5 text-[11px] empty:hidden"></div>
+                </div>
+
                 <label class="flex items-center gap-2 text-xs font-medium cursor-pointer pt-1">
                     <input type="checkbox" name="make_default" value="1" class="w-4 h-4 accent-[var(--primary)]">
                     <span>Langsung jadikan model utama sekarang</span>

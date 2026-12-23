@@ -290,6 +290,18 @@ class WhatsappController extends Controller
             ->with('status_wa', "Profil AI \"{$label}\" dihapus.");
     }
 
+    public function previewModelsForKey(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'provider' => ['required', Rule::in(['gemini', 'groq', 'deepseek', 'openrouter'])],
+            'api_key' => ['required', 'string', 'max:300'],
+        ], [
+            'api_key.required' => 'Tempel API Key terlebih dahulu sebelum mengecek daftar model.',
+        ]);
+
+        return $this->fetchProviderModelsJson($validated['provider'], trim($validated['api_key']));
+    }
+
     public function listAvailableModels(Request $request, AiProfile $aiProfile): JsonResponse
     {
         if ($aiProfile->user_id !== $request->user()->id) {
@@ -301,11 +313,18 @@ class WhatsappController extends Controller
             return response()->json(['ok' => false, 'error' => 'API Key profil ini belum diisi.'], 422);
         }
 
+        return $this->fetchProviderModelsJson($aiProfile->provider, $apiKey);
+    }
+
+    private function fetchProviderModelsJson(string $provider, string $apiKey): JsonResponse
+    {
         try {
-            if ($aiProfile->provider === 'gemini') {
+            if ($provider === 'gemini') {
                 $res = Http::timeout(10)->get('https://generativelanguage.googleapis.com/v1beta/models?key='.urlencode($apiKey));
                 if (! $res->successful()) {
-                    return response()->json(['ok' => false, 'error' => "Gemini HTTP {$res->status()}"], 422);
+                    $msg = (string) data_get($res->json(), 'error.message', "Gemini HTTP {$res->status()}");
+
+                    return response()->json(['ok' => false, 'error' => $msg], 422);
                 }
 
                 $models = collect($res->json('models', []))
@@ -319,7 +338,7 @@ class WhatsappController extends Controller
                 return response()->json(['ok' => true, 'models' => $models]);
             }
 
-            $modelsEndpoint = match ($aiProfile->provider) {
+            $modelsEndpoint = match ($provider) {
                 'deepseek' => 'https://api.deepseek.com/v1/models',
                 'openrouter' => 'https://openrouter.ai/api/v1/models',
                 default => 'https://api.groq.com/openai/v1/models',
