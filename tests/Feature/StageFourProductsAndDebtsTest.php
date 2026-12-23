@@ -494,6 +494,12 @@ TXT;
         $bot = app(WhatsappBotService::class);
         $res = $bot->handleIncomingMessage($user, '628111111111', 'budi hutang cfc');
 
+        Http::assertSent(function ($request) {
+            $sys = (string) data_get($request->data(), 'system_instruction.parts.0.text', '');
+
+            return str_contains($sys, 'Kin') && str_contains($sys, 'Bang') && str_contains($sys, 'Bos');
+        });
+
         $this->assertSame('processed', $res['status']);
         $tx = $res['transaction'];
         $this->assertNotNull($tx);
