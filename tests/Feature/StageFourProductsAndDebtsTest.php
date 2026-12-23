@@ -846,4 +846,65 @@ TXT;
         $this->assertStringContainsString('Dompet penerima', $res['error']);
         $this->assertSame(10000, Debt::where('user_id', $user->id)->firstOrFail()->remaining_amount);
     }
+
+    public function test_cash_loan_via_create_debt_deducts_cash_and_reverts_cleanly_on_delete(): void
+    {
+        ['user' => $user, 'cash' => $cash] = $this->seedDemo();
+        $cashBefore = $cash->balance;
+        $tools = app(AiDatabaseToolsService::class);
+
+        // Guardrail: create_transaction rejects expense with debt_amount > 0 so AI must use create_debt
+        $badTx = $tools->execute($user, 'create_transaction', [
+            'scope' => 'pribadi',
+            'type' => 'expense',
+            'title' => 'Toso pinjam cash',
+            'amount' => 105000,
+            'debt_amount' => 105000,
+            'debtor_name' => 'Toso',
+            'wallet_name' => 'cash',
+        ], allowWrites: true);
+        $this->assertFalse($badTx['ok']);
+        $this->assertStringContainsString('create_debt', $badTx['error']);
+
+        // Record cash loan using create_debt -> Cash MUST drop by 105,000 immediately
+        $loan = $tools->execute($user, 'create_debt', [
+            'type' => 'receivable',
+            'debtor_name' => 'Toso',
+            'amount' => 105000,
+            'wallet_name' => 'cash',
+            'notes' => 'Pinjam uang tunai',
+        ], allowWrites: true);
+
+        $this->assertTrue($loan['ok']);
+        $this->assertSame($cashBefore, $loan['wallet_balance_before']);
+        $this->assertSame($cashBefore - 105000, $loan['wallet_balance_after']);
+        $this->assertSame($cashBefore - 105000, $cash->fresh()->balance);
+
+        // Partial repayment 25k -> Cash increases +25k, remaining 80k
+        $pay = $tools->execute($user, 'record_debt_payment', [
+            'debtor_name' => 'Toso',
+            'amount' => 25000,
+            'wallet_name' => 'cash',
+        ], allowWrites: true);
+        $this->assertTrue($pay['ok']);
+        $this->assertSame($cashBefore - 80000, $cash->fresh()->balance);
+
+        // Delete remaining debt -> restores remaining 80k back to original Cash!
+        $del = $tools->execute($user, 'delete_debt', ['debt_id' => $loan['debt_id']], allowWrites: true);
+        $this->assertTrue($del['ok']);
+        $this->assertSame($cashBefore, $cash->fresh()->balance);
+
+        // Also verify web form /debts with wallet_id deducts Cash cleanly
+        $this->actingAs($user)
+            ->post(route('debts.store'), [
+                'type' => 'receivable',
+                'debtor_name' => 'Bik Mar',
+                'total_amount' => 198000,
+                'wallet_id' => $cash->id,
+                'notes' => 'Pinjam tunai',
+            ])
+            ->assertRedirect(route('debts.index'));
+
+        $this->assertSame($cashBefore - 198000, $cash->fresh()->balance);
+    }
 }

@@ -126,6 +126,9 @@
                             <div class="font-bold text-[13px]">{{ $d->debtor_name }}</div>
                             <div class="text-[11px] text-muted mt-0.5">
                                 {{ $d->notes ?: '-' }} · {{ $d->created_at->format('d M Y, H:i') }}
+                                @if ($d->wallet_impact && $d->wallet)
+                                    · <span class="font-semibold">{{ $d->type === 'receivable' ? 'Dari' : 'Masuk ke' }} {{ $d->wallet->name }}</span>
+                                @endif
                             </div>
                         </th>
                         <td>
@@ -237,8 +240,18 @@
                     </div>
                 </div>
                 <div>
+                    <label for="dc-wallet" class="block text-xs font-semibold mb-1">Ambil / Masukkan Uang ke Dompet (Opsional)</label>
+                    <select id="dc-wallet" name="wallet_id" class="m3-input min-h-10 py-2 text-sm">
+                        <option value="">-- Hanya Catat Tanpa Mengubah Saldo Dompet --</option>
+                        @foreach ($wallets as $w)
+                            <option value="{{ $w->id }}">{{ $w->name }} (Rp {{ number_format($w->balance, 0, ',', '.') }})</option>
+                        @endforeach
+                    </select>
+                    <p class="text-[11px] text-muted mt-1">Jika dipilih: Piutang akan memotong saldo dompet ini, Hutang akan menambah saldo dompet ini.</p>
+                </div>
+                <div>
                     <label for="dc-notes" class="block text-xs font-semibold mb-1">Keterangan</label>
-                    <input id="dc-notes" name="notes" type="text" placeholder="Pulsa 50rb kurang bayar, dll." class="m3-input min-h-10 py-2 text-sm">
+                    <input id="dc-notes" name="notes" type="text" placeholder="Pinjam uang tunai / Pulsa kurang bayar, dll." class="m3-input min-h-10 py-2 text-sm">
                 </div>
 
                 <div class="flex justify-end gap-2 pt-2">

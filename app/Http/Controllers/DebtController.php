@@ -25,7 +25,7 @@ class DebtController extends Controller
 
         $query = Debt::query()
             ->where('user_id', $user->id)
-            ->with(['transaction', 'payments.wallet']);
+            ->with(['transaction', 'wallet', 'payments.wallet']);
 
         if ($filters['tab'] === 'open') {
             $query->whereIn('status', ['unpaid', 'partial'])->where('remaining_amount', '>', 0);
@@ -85,10 +85,12 @@ class DebtController extends Controller
 
     public function store(Request $request, DebtService $debtService): RedirectResponse
     {
+        $userId = $request->user()->id;
         $validated = $request->validate([
             'type' => ['required', Rule::in(['receivable', 'payable'])],
             'debtor_name' => ['required', 'string', 'max:120'],
             'total_amount' => ['required', 'integer', 'min:1'],
+            'wallet_id' => ['nullable', Rule::exists('wallets', 'id')->where('user_id', $userId)],
             'due_at' => ['nullable', 'date'],
             'notes' => ['nullable', 'string', 'max:500'],
         ], [
@@ -102,9 +104,11 @@ class DebtController extends Controller
             return redirect()->back()->withInput()->withErrors(['debtor_name' => $e->getMessage()]);
         }
 
+        $walletInfo = $debt->wallet_impact && $debt->wallet ? " (saldo {$debt->wallet->name} disesuaikan)" : '';
+
         return redirect()
             ->route('debts.index')
-            ->with('status_debt', "Catatan {$debt->debtor_name} sebesar Rp ".number_format($debt->total_amount, 0, ',', '.').' berhasil disimpan.');
+            ->with('status_debt', "Catatan {$debt->debtor_name} sebesar Rp ".number_format($debt->total_amount, 0, ',', '.')." berhasil disimpan{$walletInfo}.");
     }
 
     public function pay(Request $request, Debt $debt, DebtService $debtService): RedirectResponse
@@ -146,7 +150,7 @@ class DebtController extends Controller
         return redirect()->back()->with('status_debt', $statusText);
     }
 
-    public function destroy(Request $request, Debt $debt): RedirectResponse
+    public function destroy(Request $request, Debt $debt, DebtService $debtService): RedirectResponse
     {
         if ($debt->user_id !== $request->user()->id) {
             abort(403);
@@ -159,8 +163,8 @@ class DebtController extends Controller
         }
 
         $name = $debt->debtor_name;
-        $debt->delete();
+        $debtService->deleteStandaloneDebt($request->user(), $debt);
 
-        return redirect()->back()->with('status_debt', "Catatan hutang \"{$name}\" telah dihapus.");
+        return redirect()->back()->with('status_debt', "Catatan hutang \"{$name}\" telah dihapus dan saldo dompet (bila terkait) dikembalikan.");
     }
 }

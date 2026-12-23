@@ -179,6 +179,7 @@ class WhatsappBotService
                 $tx = $touchedTxId ? Transaction::where('user_id', $user->id)->find($touchedTxId) : null;
                 $usedWrite = collect($aiResult['used_tools'] ?? [])->intersect([
                     'create_transaction',
+                    'create_debt',
                     'record_debt_payment',
                     'update_transaction',
                     'delete_transaction',

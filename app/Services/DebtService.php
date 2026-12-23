@@ -29,7 +29,8 @@ class DebtService
     }
 
     /**
-     * Record a standalone manual debt (Piutang/Hutang) without a linked sale transaction.
+     * Record a standalone manual debt (Piutang/Hutang) without a linked sale transaction,
+     * optionally deducting (receivable / pinjaman keluar) or crediting (payable / pinjam masuk) a wallet.
      *
      * @param  array<string, mixed>  $data
      */
@@ -37,24 +38,74 @@ class DebtService
     {
         $name = self::formatDisplayName((string) $data['debtor_name']);
         $amount = (int) $data['total_amount'];
+        $debtType = ($data['type'] ?? 'receivable') === 'payable' ? 'payable' : 'receivable';
+        $walletId = ! empty($data['wallet_id']) ? (int) $data['wallet_id'] : null;
+        $affectWallet = $walletId !== null && (bool) ($data['affect_wallet'] ?? true);
 
         if ($name === '' || $amount <= 0) {
             throw new InvalidArgumentException('Nama penghutang dan nominal wajib diisi dengan benar.');
         }
 
-        return Debt::create([
-            'user_id' => $user->id,
-            'transaction_id' => null,
-            'type' => ($data['type'] ?? 'receivable') === 'payable' ? 'payable' : 'receivable',
-            'debtor_name' => $name,
-            'normalized_name' => self::normalizeName($name),
-            'total_amount' => $amount,
-            'paid_amount' => 0,
-            'remaining_amount' => $amount,
-            'status' => 'unpaid',
-            'notes' => $data['notes'] ?? null,
-            'due_at' => ! empty($data['due_at']) ? CarbonImmutable::parse((string) $data['due_at']) : null,
-        ]);
+        return DB::transaction(function () use ($user, $data, $name, $amount, $debtType, $walletId, $affectWallet): Debt {
+            $lockedWallet = null;
+            if ($walletId !== null) {
+                $lockedWallet = Wallet::where('user_id', $user->id)
+                    ->lockForUpdate()
+                    ->findOrFail($walletId);
+
+                if ($affectWallet) {
+                    if ($debtType === 'receivable') {
+                        $lockedWallet->decrement('balance', $amount);
+                    } else {
+                        $lockedWallet->increment('balance', $amount);
+                    }
+                }
+            }
+
+            return Debt::create([
+                'user_id' => $user->id,
+                'transaction_id' => null,
+                'wallet_id' => $lockedWallet?->id,
+                'wallet_impact' => $lockedWallet !== null && $affectWallet,
+                'type' => $debtType,
+                'debtor_name' => $name,
+                'normalized_name' => self::normalizeName($name),
+                'total_amount' => $amount,
+                'paid_amount' => 0,
+                'remaining_amount' => $amount,
+                'status' => 'unpaid',
+                'notes' => $data['notes'] ?? null,
+                'due_at' => ! empty($data['due_at']) ? CarbonImmutable::parse((string) $data['due_at']) : null,
+            ]);
+        });
+    }
+
+    /**
+     * Delete a standalone debt and revert any remaining wallet balance impact atomically.
+     */
+    public function deleteStandaloneDebt(User $user, Debt $debt): void
+    {
+        if ($debt->user_id !== $user->id) {
+            abort(403);
+        }
+
+        DB::transaction(function () use ($user, $debt): void {
+            $lockedDebt = Debt::whereKey($debt->id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedDebt->wallet_impact && $lockedDebt->wallet_id && (int) $lockedDebt->remaining_amount > 0) {
+                $lockedWallet = Wallet::where('user_id', $user->id)->lockForUpdate()->find($lockedDebt->wallet_id);
+                if ($lockedWallet) {
+                    $rem = (int) $lockedDebt->remaining_amount;
+                    if ($lockedDebt->type === 'receivable') {
+                        $lockedWallet->increment('balance', $rem);
+                    } else {
+                        $lockedWallet->decrement('balance', $rem);
+                    }
+                }
+            }
+
+            $lockedDebt->delete();
+        });
     }
 
     /**

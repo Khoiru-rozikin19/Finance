@@ -11,6 +11,8 @@ class Debt extends Model
     protected $fillable = [
         'user_id',
         'transaction_id',
+        'wallet_id',
+        'wallet_impact',
         'type',
         'debtor_name',
         'normalized_name',
@@ -25,6 +27,7 @@ class Debt extends Model
     protected function casts(): array
     {
         return [
+            'wallet_impact' => 'boolean',
             'total_amount' => 'integer',
             'paid_amount' => 'integer',
             'remaining_amount' => 'integer',
@@ -40,6 +43,11 @@ class Debt extends Model
     public function transaction(): BelongsTo
     {
         return $this->belongsTo(Transaction::class);
+    }
+
+    public function wallet(): BelongsTo
+    {
+        return $this->belongsTo(Wallet::class);
     }
 
     public function payments(): HasMany

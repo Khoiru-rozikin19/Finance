@@ -164,6 +164,22 @@ class AiDatabaseToolsService
                 ],
             ],
             [
+                'name' => 'create_debt',
+                'description' => 'Catat pinjaman uang tunai/transfer (misal orang pinjam cash dari kita = receivable dan saldo dompet kita langsung berkurang; atau kita pinjam uang dari orang = payable dan saldo dompet bertambah). JANGAN pakai create_transaction untuk pinjaman uang tunai!',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'type' => ['type' => 'STRING', 'description' => 'receivable (orang pinjam uang ke kita) atau payable (kita pinjam uang dari orang).'],
+                        'debtor_name' => ['type' => 'STRING', 'description' => 'Nama peminjam / pemberi pinjaman (misal Toso, Bik Mar).'],
+                        'amount' => ['type' => 'INTEGER', 'description' => 'Nominal pinjaman dalam rupiah.'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama/alias dompet asal uang keluar atau tujuan uang masuk (misal Cash, BCA, DANA). WAJIB tanya user dulu jika belum disebut!'],
+                        'affect_wallet' => ['type' => 'BOOLEAN', 'description' => 'True (default) untuk memotong/menambah saldo dompet saat ini; set false HANYA jika mencatat hutang lama yang tidak mengubah saldo sekarang.'],
+                        'notes' => ['type' => 'STRING', 'description' => 'Keterangan pinjaman (opsional).'],
+                    ],
+                    'required' => ['type', 'debtor_name', 'amount', 'wallet_name'],
+                ],
+            ],
+            [
                 'name' => 'record_debt_payment',
                 'description' => 'Catat pembayaran/cicilan hutang oleh pelanggan atau ke pihak lain secara FIFO dan tambahkan ke saldo dompet tujuan.',
                 'parameters' => [
@@ -356,6 +372,7 @@ class AiDatabaseToolsService
     {
         $writeTools = [
             'create_transaction',
+            'create_debt',
             'update_transaction',
             'delete_transaction',
             'delete_debt',
@@ -385,6 +402,7 @@ class AiDatabaseToolsService
                 'search_products' => $this->toolSearchProducts($user, $args),
                 'list_debts' => $this->toolListDebts($user, $args),
                 'create_transaction' => $this->toolCreateTransaction($user, $args, $rawMessage),
+                'create_debt' => $this->toolCreateDebt($user, $args),
                 'record_debt_payment' => $this->toolRecordDebtPayment($user, $args),
                 'update_transaction' => $this->toolUpdateTransaction($user, $args),
                 'delete_transaction' => $this->toolDeleteTransaction($user, (int) ($args['transaction_id'] ?? 0)),
@@ -646,6 +664,13 @@ class AiDatabaseToolsService
         $debtAmount = max(0, (int) ($args['debt_amount'] ?? 0));
         $debtorName = trim((string) ($args['debtor_name'] ?? ''));
 
+        if ($debtAmount > 0 && $type !== 'sale') {
+            return [
+                'ok' => false,
+                'error' => 'Untuk pinjaman uang tunai / kasbon tanpa penjualan pulsa, WAJIB gunakan tool create_debt agar saldo dompet terpotong/bertambah dengan benar.',
+            ];
+        }
+
         $rawAmount = isset($args['amount']) ? (int) $args['amount'] : 0;
         if ($rawAmount <= 0 && $product !== null && $product->sell_price !== null) {
             $rawAmount = (int) $product->sell_price;
@@ -788,7 +813,7 @@ class AiDatabaseToolsService
             $query->where('normalized_name', 'like', '%'.DebtService::normalizeName($debtorFilter).'%');
         }
 
-        $items = $query->orderBy('status')->orderByDesc('created_at')->limit(40)->get();
+        $items = $query->with('wallet')->orderBy('status')->orderByDesc('created_at')->limit(40)->get();
 
         return [
             'ok' => true,
@@ -802,9 +827,62 @@ class AiDatabaseToolsService
                 'paid_amount' => $d->paid_amount,
                 'remaining_amount' => $d->remaining_amount,
                 'status' => $d->status,
+                'wallet_name' => $d->wallet?->name,
+                'wallet_impact' => $d->wallet_impact,
+                'transaction_id' => $d->transaction_id,
                 'notes' => $d->notes,
                 'created_at' => $d->created_at->format('Y-m-d H:i'),
             ])->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolCreateDebt(User $user, array $args): array
+    {
+        $affectWallet = array_key_exists('affect_wallet', $args) && $args['affect_wallet'] !== null
+            ? (bool) $args['affect_wallet']
+            : true;
+
+        $walletName = trim((string) ($args['wallet_name'] ?? ''));
+        $wallet = null;
+
+        if ($affectWallet) {
+            if ($walletName === '') {
+                return ['ok' => false, 'error' => 'Dompet asal/tujuan uang wajib disebutkan. Tanya user dulu uang ini keluar/masuk dari dompet mana (misal Cash, DANA, atau BCA).'];
+            }
+            $wallet = $this->findWalletByNameOrAlias($user, $walletName);
+            if (! $wallet) {
+                return ['ok' => false, 'error' => "Dompet \"{$walletName}\" tidak ditemukan."];
+            }
+        } elseif ($walletName !== '') {
+            $wallet = $this->findWalletByNameOrAlias($user, $walletName);
+        }
+
+        $walletBalanceBefore = $wallet?->balance;
+
+        $debt = $this->debts->createStandaloneDebt($user, [
+            'type' => ($args['type'] ?? 'receivable') === 'payable' ? 'payable' : 'receivable',
+            'debtor_name' => (string) ($args['debtor_name'] ?? ''),
+            'total_amount' => (int) ($args['amount'] ?? 0),
+            'wallet_id' => $wallet?->id,
+            'affect_wallet' => $affectWallet,
+            'notes' => $args['notes'] ?? null,
+        ]);
+
+        return [
+            'ok' => true,
+            'debt_id' => $debt->id,
+            'type' => $debt->type,
+            'debtor_name' => $debt->debtor_name,
+            'amount' => $debt->total_amount,
+            'wallet_name' => $wallet?->name,
+            'wallet_impact' => $debt->wallet_impact,
+            'wallet_balance_before' => $walletBalanceBefore,
+            'wallet_balance_after' => $wallet?->fresh()?->balance,
+            'total_receivable_open' => (int) Debt::where('user_id', $user->id)->where('type', 'receivable')->whereIn('status', ['unpaid', 'partial'])->sum('remaining_amount'),
         ];
     }
 
@@ -936,15 +1014,24 @@ class AiDatabaseToolsService
             return ['ok' => false, 'error' => "Catatan hutang #{$debtId} tidak ditemukan."];
         }
 
+        if ($debt->transaction_id !== null && ! $debt->isPaid()) {
+            return [
+                'ok' => false,
+                'error' => "Hutang #{$debtId} terhubung dengan transaksi penjualan konter #{$debt->transaction_id}. Hapus transaksi tersebut lewat delete_transaction agar saldo modal server juga ikut kembali.",
+            ];
+        }
+
         $name = $debt->debtor_name;
         $remaining = $debt->remaining_amount;
-        $debt->delete();
+        $walletId = $debt->wallet_id;
+        $this->debts->deleteStandaloneDebt($user, $debt);
 
         return [
             'ok' => true,
             'deleted_debt_id' => $debtId,
             'debtor_name' => $name,
-            'remaining_amount' => $remaining,
+            'reverted_remaining_amount' => $remaining,
+            'wallet_balance_after' => $walletId ? Wallet::where('user_id', $user->id)->find($walletId)?->balance : null,
         ];
     }
 
