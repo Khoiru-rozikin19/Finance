@@ -249,15 +249,41 @@ class AiDatabaseToolsService
                 ],
             ],
             [
+                'name' => 'batch_update_products',
+                'description' => 'Ubah harga jual atau kode custom beberapa produk sekaligus dalam 1 panggilan (hemat kuota & cepat).',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'items' => [
+                            'type' => 'ARRAY',
+                            'description' => 'Daftar produk yang akan diubah.',
+                            'items' => [
+                                'type' => 'OBJECT',
+                                'properties' => [
+                                    'product_code' => ['type' => 'STRING', 'description' => 'Kode server/custom produk saat ini.'],
+                                    'sell_price' => ['type' => 'INTEGER', 'description' => 'Harga jual baru (opsional).'],
+                                    'custom_code' => ['type' => 'STRING', 'description' => 'Kode custom baru (opsional).'],
+                                ],
+                                'required' => ['product_code'],
+                            ],
+                        ],
+                    ],
+                    'required' => ['items'],
+                ],
+            ],
+            [
                 'name' => 'bulk_update_product_prices',
-                'description' => 'Atur harga jual massal untuk satu kategori produk (atau semua kategori) dengan menambah margin keuntungan di atas harga modal dan pembulatan opsional.',
+                'description' => 'Atur harga jual massal untuk satu kategori produk (atau semua kategori) berdasarkan modal ATAU nominal angka produk (misal untung 5k dari nominal pulsa mulai 60rb ke atas).',
                 'parameters' => [
                     'type' => 'OBJECT',
                     'properties' => [
                         'category_group' => ['type' => 'STRING', 'description' => 'Nama kategori operator (misal Axis, Telkomsel, Indosat) atau "__ALL__" untuk semua kategori.'],
-                        'markup_amount' => ['type' => 'INTEGER', 'description' => 'Tambahan laba di atas harga modal dalam rupiah (misal 2000).'],
-                        'round_to' => ['type' => 'INTEGER', 'description' => 'Pembulatan ke atas: 0 (tanpa), 500, atau 1000 (default 500).'],
-                        'only_unpriced' => ['type' => 'BOOLEAN', 'description' => 'True = hanya produk yang harga jualnya masih kosong; false = timpa semua harga jual di kategori tersebut (default false saat user minta ubah/naikkan semua di kategori).'],
+                        'markup_amount' => ['type' => 'INTEGER', 'description' => 'Tambahan nominal keuntungan dalam rupiah (misal 2000 atau 5000).'],
+                        'base_on' => ['type' => 'STRING', 'description' => 'cost_price (dari harga modal, default) atau nominal (dari nominal pulsa/produk di nama seperti 60.000 + markup).'],
+                        'min_base' => ['type' => 'INTEGER', 'description' => 'Batas minimum nilai modal/nominal yang ikut diubah (opsional, misal 60000 untuk pulsa 60k ke atas).'],
+                        'max_base' => ['type' => 'INTEGER', 'description' => 'Batas maksimum nilai modal/nominal (opsional).'],
+                        'round_to' => ['type' => 'INTEGER', 'description' => 'Pembulatan ke atas: 0 (tanpa), 500, atau 1000.'],
+                        'only_unpriced' => ['type' => 'BOOLEAN', 'description' => 'True = hanya produk yang harga jualnya masih kosong; false = timpa harga jual produk yang cocok.'],
                     ],
                     'required' => ['category_group', 'markup_amount'],
                 ],
@@ -335,6 +361,7 @@ class AiDatabaseToolsService
             'delete_debt',
             'reset_financial_data',
             'update_product',
+            'batch_update_products',
             'bulk_update_product_prices',
             'adjust_wallet_balance',
             'manage_wallet',
@@ -364,6 +391,7 @@ class AiDatabaseToolsService
                 'delete_debt' => $this->toolDeleteDebt($user, (int) ($args['debt_id'] ?? 0)),
                 'reset_financial_data' => $this->toolResetFinancialData($user, $args),
                 'update_product' => $this->toolUpdateProduct($user, $args),
+                'batch_update_products' => $this->toolBatchUpdateProducts($user, $args),
                 'bulk_update_product_prices' => $this->toolBulkUpdateProductPrices($user, $args),
                 'adjust_wallet_balance' => $this->toolAdjustWalletBalance($user, $args),
                 'manage_wallet' => $this->toolManageWallet($user, $args),
@@ -830,7 +858,7 @@ class AiDatabaseToolsService
         }
 
         $targetWalletId = $tx->target_wallet_id;
-        if (array_key_exists('target_wallet_name', $args)) {
+        if (array_key_exists('target_wallet_name', $args) && $args['target_wallet_name'] !== null) {
             $twName = trim((string) $args['target_wallet_name']);
             if ($twName === '' || $twName === '-') {
                 $targetWalletId = null;
@@ -1000,11 +1028,11 @@ class AiDatabaseToolsService
             $updates['name'] = trim((string) $args['name']);
         }
 
-        if (array_key_exists('custom_code', $args)) {
+        if (array_key_exists('custom_code', $args) && $args['custom_code'] !== null) {
             $rawCustom = trim((string) $args['custom_code']);
-            if ($rawCustom === '' || $rawCustom === '-') {
+            if ($rawCustom === '-') {
                 $updates['custom_code'] = null;
-            } else {
+            } elseif ($rawCustom !== '') {
                 if (! preg_match('/^[A-Za-z0-9._-]+$/', $rawCustom)) {
                     return ['ok' => false, 'error' => 'Kode custom hanya boleh huruf, angka, titik, garis bawah, atau strip (tanpa spasi).'];
                 }
@@ -1044,6 +1072,46 @@ class AiDatabaseToolsService
      * @param  array<string, mixed>  $args
      * @return array<string, mixed>
      */
+    private function toolBatchUpdateProducts(User $user, array $args): array
+    {
+        $items = is_array($args['items'] ?? null) ? $args['items'] : [];
+        if ($items === []) {
+            return ['ok' => false, 'error' => 'Daftar items produk yang ingin diubah kosong.'];
+        }
+
+        $updated = [];
+        $errors = [];
+
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $res = $this->toolUpdateProduct($user, $item);
+            if ($res['ok'] ?? false) {
+                $updated[] = [
+                    'code' => $res['active_code'],
+                    'name' => $res['name'],
+                    'cost_price' => $res['cost_price'],
+                    'sell_price' => $res['sell_price'],
+                    'margin' => $res['margin'],
+                ];
+            } else {
+                $errors[] = (string) ($res['error'] ?? 'Gagal update item');
+            }
+        }
+
+        return [
+            'ok' => $updated !== [],
+            'updated_count' => count($updated),
+            'updated_items' => $updated,
+            'errors' => $errors,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
     private function toolBulkUpdateProductPrices(User $user, array $args): array
     {
         $category = trim((string) ($args['category_group'] ?? ''));
@@ -1052,7 +1120,12 @@ class AiDatabaseToolsService
         }
 
         $markup = max(0, (int) ($args['markup_amount'] ?? 0));
-        $roundTo = in_array((int) ($args['round_to'] ?? 500), [0, 500, 1000], true) ? (int) ($args['round_to'] ?? 500) : 500;
+        $baseOn = ($args['base_on'] ?? 'cost_price') === 'nominal' ? 'nominal' : 'cost_price';
+        $defaultRound = $baseOn === 'nominal' ? 0 : 500;
+        $requestedRound = isset($args['round_to']) ? (int) $args['round_to'] : $defaultRound;
+        $roundTo = in_array($requestedRound, [0, 500, 1000], true) ? $requestedRound : $defaultRound;
+        $minBase = isset($args['min_base']) && $args['min_base'] !== null ? (int) $args['min_base'] : null;
+        $maxBase = isset($args['max_base']) && $args['max_base'] !== null ? (int) $args['max_base'] : null;
         $onlyUnpriced = (bool) ($args['only_unpriced'] ?? false);
 
         $query = Product::where('user_id', $user->id)->where('cost_price', '>', 0);
@@ -1083,22 +1156,72 @@ class AiDatabaseToolsService
         }
 
         $updated = 0;
-        foreach ($query->get(['id', 'cost_price']) as $item) {
-            $rawSell = (int) $item->cost_price + $markup;
+        $samples = [];
+
+        foreach ($query->orderBy('cost_price')->get(['id', 'server_code', 'custom_code', 'name', 'cost_price']) as $item) {
+            $baseValue = $baseOn === 'nominal'
+                ? $this->extractNominalFromProductName($item->name)
+                : (int) $item->cost_price;
+
+            if ($baseValue === null || $baseValue <= 0) {
+                continue;
+            }
+
+            if ($minBase !== null && $baseValue < $minBase) {
+                continue;
+            }
+            if ($maxBase !== null && $baseValue > $maxBase) {
+                continue;
+            }
+
+            $rawSell = $baseValue + $markup;
             if ($roundTo > 0) {
                 $rawSell = (int) (ceil($rawSell / $roundTo) * $roundTo);
             }
+
             Product::whereKey($item->id)->update(['sell_price' => $rawSell]);
             $updated++;
+
+            if (count($samples) < 25) {
+                $samples[] = [
+                    'code' => $item->custom_code ?: $item->server_code,
+                    'name' => $item->name,
+                    'cost_price' => (int) $item->cost_price,
+                    'sell_price' => $rawSell,
+                    'profit' => $rawSell - (int) $item->cost_price,
+                ];
+            }
         }
 
         return [
             'ok' => true,
             'category_group' => $category === '__ALL__' ? 'Semua Kategori' : $category,
+            'base_on' => $baseOn,
             'updated_count' => $updated,
             'markup_amount' => $markup,
             'round_to' => $roundTo,
+            'updated_samples' => $samples,
         ];
+    }
+
+    private function extractNominalFromProductName(string $name): ?int
+    {
+        // Match Indonesian thousands format e.g. "Telkomsel 60.000", "Axis 1.000.000"
+        if (preg_match('/\b(\d{1,3}(?:\.\d{3})+)\b/', $name, $m)) {
+            return (int) str_replace('.', '', $m[1]);
+        }
+
+        // Fallback match explicit "60k" / "60rb" / "1jt"
+        if (preg_match('/\b(\d+(?:[.,]\d+)?)\s*(k|rb|ribu|jt|juta)\b/i', $name, $m)) {
+            $base = (float) str_replace(',', '.', $m[1]);
+            $unit = mb_strtolower($m[2]);
+
+            return in_array($unit, ['jt', 'juta'], true)
+                ? (int) round($base * 1_000_000)
+                : (int) round($base * 1_000);
+        }
+
+        return null;
     }
 
     /**

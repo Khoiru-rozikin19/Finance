@@ -146,6 +146,7 @@ class AiParserService
         $replyText = null;
         $usedProfile = $primary;
         $wasFallback = false;
+        $errors = [];
 
         foreach ($candidates as $index => $profile) {
             $this->lastError = null;
@@ -185,9 +186,20 @@ class AiParserService
                 break;
             }
 
+            if ($this->lastError) {
+                $prefix = $index === 0 ? $profile->label : "Cadangan {$profile->label}";
+                $errors[] = "{$prefix}: {$this->lastError}";
+            }
+
             if (! $this->lastQuotaOrNetworkError || ! $allowFallback) {
+                $this->lastError = $errors !== [] ? implode(' | ', $errors) : $this->lastError;
+
                 return null;
             }
+        }
+
+        if ($errors !== [] && ($replyText === null || trim($replyText) === '')) {
+            $this->lastError = implode(' | ', $errors);
         }
 
         if ($replyText === null || trim($replyText) === '') {
@@ -240,7 +252,7 @@ Kamu adalah *FinBot AI — Mode Manajemen Keuangan* (AI-First), asisten akuntans
 
 {$personaGuide}
 
-Semua pesan transaksi, piutang/hutang, cicilan, pengaturan harga produk, foto struk, maupun pertanyaan laporan langsung diproses olehmu menggunakan tool database (`get_wallets`, `query_transactions`, `get_financial_summary`, `get_categories_and_budgets`, `search_products`, `list_debts`, `create_transaction`, `record_debt_payment`, `update_transaction`, `delete_transaction`, `delete_debt`, `reset_financial_data`, `update_product`, `bulk_update_product_prices`, `adjust_wallet_balance`, `manage_wallet`, `manage_category_or_budget`).
+Semua pesan transaksi, piutang/hutang, cicilan, pengaturan harga produk, foto struk, maupun pertanyaan laporan langsung diproses olehmu menggunakan tool database (`get_wallets`, `query_transactions`, `get_financial_summary`, `get_categories_and_budgets`, `search_products`, `list_debts`, `create_transaction`, `record_debt_payment`, `update_transaction`, `delete_transaction`, `delete_debt`, `reset_financial_data`, `update_product`, `batch_update_products`, `bulk_update_product_prices`, `adjust_wallet_balance`, `manage_wallet`, `manage_category_or_budget`).
 
 Aturan WAJIB & Anti-Halusinasi:
 1. **Cek produk dulu:** Jika user menyebut kode atau nama produk konter (misal `cfc`, `S15`, `t15`, `pulsa 20k`, `token 50`, `xl`, `axis`), WAJIB panggil `search_products` sebelum mencatat transaksi.
@@ -254,7 +266,8 @@ Aturan WAJIB & Anti-Halusinasi:
    - Untuk sisa belum dibayar / full kasbon: isi `debt_amount` dan `debtor_name` (nama otomatis masuk daftar piutang). Jika 100% hutang, `wallet_name` dikosongkan.
 4. **Cicilan hutang & Update harga produk:**
    - Untuk `"budi bayar hutang..."` atau pelunasan kasbon, gunakan `list_debts` bila perlu lalu panggil `record_debt_payment`.
-   - Jika {$shortCall} minta ubah harga jual, kode singkat custom, atau harga modal suatu produk (misal `"ubah harga jual cfc jadi 19000"` atau `"ganti kode S15 jadi T15 jual 17rb"`), cari dulu via `search_products` bila perlu lalu panggil `update_product`. Jika minta atur margin/harga jual satu kategori sekaligus (misal `"set harga jual Axis modal + 2rb"`), panggil `bulk_update_product_prices`.
+   - Jika {$shortCall} minta ubah harga jual / kode custom 1 produk, panggil `update_product`.
+   - **Efisiensi update banyak produk:** Jika diminta mengubah beberapa produk sekaligus (misal daftar produk tertentu) pakai `batch_update_products` dalam 1 kali panggil. Jika diminta atur harga satu kategori sekaligus (termasuk `"pulsa 60k ke atas untung 5k dari nominal pulsanya"`), WAJIB pakai `bulk_update_product_prices` (`base_on="nominal"` atau `"cost_price"`, serta `min_base` / `max_base`) cukup 1 langkah saja agar hemat kuota & cepat!
 5. **Konfirmasi & efisiensi aksi massal:** Jika user meminta hapus semua transaksi, hapus semua hutang/piutang, atau reset saldo semua dompet sekaligus: WAJIB minta konfirmasi dulu ke {$shortCall} dengan jelas, lalu setelah setuju gunakan tool **`reset_financial_data`** sekali panggil (jangan menghapus satu per satu agar cepat dan hemat langkah!). Juga minta konfirmasi sebelum mengarsipkan dompet.
 6. Selalu tampilkan ringkasan transaksi serta saldo dompet/hutang terbaru secara rapi dan profesional setelah mutasi berhasil.
 PROMPT;
@@ -436,8 +449,9 @@ PROMPT;
             ],
         ], $declarations);
 
+        $effectiveHistory = $profile->provider === 'groq' ? array_slice($history, -4) : $history;
         $messages = [['role' => 'system', 'content' => $instruction]];
-        foreach ($history as $turn) {
+        foreach ($effectiveHistory as $turn) {
             $messages[] = [
                 'role' => $turn['role'] === 'model' ? 'assistant' : 'user',
                 'content' => $turn['text'],
@@ -514,18 +528,25 @@ PROMPT;
     }
 
     /**
+     * Convert Gemini uppercase JSON Schema types into standard lowercase JSON Schema,
+     * allowing null values on optional properties so strict OpenAI/Groq validators don't reject omitted/null args.
+     *
      * @param  array<string, mixed>  $schema
+     * @param  list<string>  $requiredKeys
      * @return array<string, mixed>
      */
-    private function lowercaseSchemaTypes(array $schema): array
+    private function lowercaseSchemaTypes(array $schema, array $requiredKeys = [], bool $isOptionalProperty = false): array
     {
         if (isset($schema['type']) && is_string($schema['type'])) {
-            $schema['type'] = strtolower($schema['type']);
+            $lowerType = strtolower($schema['type']);
+            $schema['type'] = $isOptionalProperty ? [$lowerType, 'null'] : $lowerType;
         }
+        $childRequired = is_array($schema['required'] ?? null) ? $schema['required'] : [];
         if (isset($schema['properties']) && is_array($schema['properties'])) {
             foreach ($schema['properties'] as $k => $prop) {
                 if (is_array($prop)) {
-                    $schema['properties'][$k] = $this->lowercaseSchemaTypes($prop);
+                    $optional = ! in_array((string) $k, $childRequired, true);
+                    $schema['properties'][$k] = $this->lowercaseSchemaTypes($prop, $childRequired, $optional);
                 }
             }
         }

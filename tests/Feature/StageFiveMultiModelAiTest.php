@@ -252,4 +252,35 @@ class StageFiveMultiModelAiTest extends TestCase
             ->assertJsonFragment(['llama-3.1-8b-instant'])
             ->assertJsonMissing(['whisper-large-v3']);
     }
+
+    public function test_combined_fallback_error_and_groq_nullable_schema(): void
+    {
+        [$user] = $this->seedThreeModels();
+        $bot = app(WhatsappBotService::class);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response(['error' => ['message' => 'Gemini Quota Hit']], 429),
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response(['error' => ['message' => 'Groq TPM Hit']], 429),
+            'https://openrouter.ai/api/v1/chat/completions' => Http::response(['error' => ['message' => 'OpenRouter Limit']], 429),
+        ]);
+
+        $bothFail = $bot->handleIncomingMessage($user, '628111111111', 'analisa minggu ini');
+
+        $this->assertSame('failed', $bothFail['status']);
+        $this->assertStringContainsString('Gemini 3.5 Flash Lite', $bothFail['reply']);
+        $this->assertStringContainsString('Gemini HTTP 429', $bothFail['reply']);
+        $this->assertStringContainsString('Cadangan Llama 3.3 70B (Groq)', $bothFail['reply']);
+
+        // Verify Groq payload optional tool parameters allow null type (prevents HTTP 400 validation errors)
+        Http::assertSent(function ($request) {
+            if (! str_contains($request->url(), 'api.groq.com')) {
+                return false;
+            }
+            $tools = $request->data()['tools'] ?? [];
+            $upd = collect($tools)->firstWhere('function.name', 'update_product');
+            $nameType = data_get($upd, 'function.parameters.properties.name.type');
+
+            return is_array($nameType) && in_array('string', $nameType, true) && in_array('null', $nameType, true);
+        });
+    }
 }

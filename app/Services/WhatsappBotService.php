@@ -185,6 +185,7 @@ class WhatsappBotService
                     'delete_debt',
                     'reset_financial_data',
                     'update_product',
+                    'batch_update_products',
                     'bulk_update_product_prices',
                     'adjust_wallet_balance',
                     'manage_wallet',

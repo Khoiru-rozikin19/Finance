@@ -723,5 +723,49 @@ TXT;
         $this->assertSame('Axis', $bulkRes['category_group']);
         $this->assertSame(1, $bulkRes['updated_count']);
         $this->assertSame(8000, $ax->fresh()->sell_price);
+
+        // Passing explicit nulls (as Groq gpt-oss-20b does) must NOT wipe custom_code
+        $nullArgsRes = $tools->execute($user, 'update_product', [
+            'product_code' => 'TSEL15',
+            'sell_price' => 18500,
+            'cost_price' => null,
+            'custom_code' => null,
+            'name' => null,
+        ], allowWrites: true);
+        $this->assertTrue($nullArgsRes['ok']);
+        $this->assertSame('TSEL15', $prod->fresh()->custom_code);
+        $this->assertSame(18500, $prod->fresh()->sell_price);
+
+        // Nominal-based bulk update with min_base >= 60k ("untung 5k dari nominal pulsa mulai 60k")
+        $s50 = Product::create(['user_id' => $user->id, 'server_code' => 'S50', 'category_group' => 'Telkomsel', 'name' => 'Telkomsel 50.000', 'cost_price' => 49500]);
+        $s60 = Product::create(['user_id' => $user->id, 'server_code' => 'S60', 'category_group' => 'Telkomsel', 'name' => 'Telkomsel 60.000', 'cost_price' => 59100]);
+        $s100 = Product::create(['user_id' => $user->id, 'server_code' => 'S100', 'category_group' => 'Telkomsel', 'name' => 'Telkomsel 100.000', 'cost_price' => 98200]);
+
+        $nominalBulk = $tools->execute($user, 'bulk_update_product_prices', [
+            'category_group' => 'Telkomsel',
+            'base_on' => 'nominal',
+            'min_base' => 60000,
+            'markup_amount' => 5000,
+            'round_to' => 0,
+            'only_unpriced' => false,
+        ], allowWrites: true);
+
+        $this->assertTrue($nominalBulk['ok']);
+        $this->assertSame(2, $nominalBulk['updated_count']); // S60 & S100 only (S50 untouched, TSEL15 < 60k untouched)
+        $this->assertNull($s50->fresh()->sell_price);
+        $this->assertSame(65000, $s60->fresh()->sell_price);
+        $this->assertSame(105000, $s100->fresh()->sell_price);
+
+        // Batch update 2 specific items in 1 tool call
+        $batch = $tools->execute($user, 'batch_update_products', [
+            'items' => [
+                ['product_code' => 'S50', 'sell_price' => 53000],
+                ['product_code' => 'A5', 'sell_price' => 8500],
+            ],
+        ], allowWrites: true);
+        $this->assertTrue($batch['ok']);
+        $this->assertSame(2, $batch['updated_count']);
+        $this->assertSame(53000, $s50->fresh()->sell_price);
+        $this->assertSame(8500, $ax->fresh()->sell_price);
     }
 }
