@@ -86,7 +86,14 @@
 
                 <div class="flex items-center justify-between gap-2 pt-1">
                     <span class="text-[11px] text-muted">
-                        Terakhir aktif: {{ $setting->last_connected_at?->diffForHumans() ?? 'Belum pernah' }}
+                        Mode AI:
+                        <strong>
+                            {{ match($setting->effectiveAiMode()) {
+                                'finance' => 'Manajemen Keuangan',
+                                'chat' => 'Chatbot Biasa (Tanpa Log)',
+                                default => 'Nonaktif',
+                            } }}
+                        </strong>
                     </span>
                     <form method="POST" action="{{ route('whatsapp.disconnect') }}">
                         @csrf
@@ -190,17 +197,41 @@
                         </div>
                     </div>
 
-                    <div class="rounded-2xl p-4 border border-[var(--outline-variant)] space-y-3" style="background-color: var(--surface-lowest);">
-                        <div class="flex items-center justify-between gap-2">
-                            <div>
-                                <div class="text-xs font-bold">Asisten AI (Kalimat Bebas, Tanya Laporan, Chat &amp; Foto Struk)</div>
-                                <div class="text-[11px] text-muted">Menjawab pertanyaan laporan keuanganmu, chat bebas dengan Gemini, baca kalimat bebas, dan scan foto struk.</div>
-                            </div>
-                            <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0">
-                                <input type="checkbox" name="ai_enabled" value="1" class="w-4 h-4 rounded" {{ old('ai_enabled', $setting->ai_enabled) ? 'checked' : '' }}>
-                                <span>Aktifkan AI</span>
-                            </label>
+                    <div class="rounded-2xl p-4 border border-[var(--outline-variant)] space-y-3.5" style="background-color: var(--surface-lowest);">
+                        <div>
+                            <div class="text-xs font-bold">Pilih Mode Asisten AI (Eksklusif — hanya 1 mode aktif)</div>
+                            <div class="text-[11px] text-muted">Kedua mode tidak bisa aktif bersamaan, dan bisa dinonaktifkan bersamaan. Bisa juga diganti dari WA via <code class="font-mono-num">/mode keuangan</code>, <code class="font-mono-num">/mode chat</code>, atau <code class="font-mono-num">/mode off</code>.</div>
                         </div>
+
+                        @php
+                            $currentAiMode = old('ai_mode', $setting->effectiveAiMode());
+                        @endphp
+                        <fieldset class="space-y-2">
+                            <legend class="visually-hidden">Mode Operasi AI WhatsApp</legend>
+                            <label class="m3-row-card flex items-start gap-3 cursor-pointer">
+                                <input type="radio" name="ai_mode" value="off" class="mt-0.5" {{ $currentAiMode === 'off' ? 'checked' : '' }}>
+                                <div>
+                                    <div class="text-xs font-semibold">Nonaktif (Kedua Mode Mati)</div>
+                                    <div class="text-[11px] text-muted">Hanya memakai Rule Parser cepat &amp; perintah standar (<code class="font-mono-num">saldo</code>, <code class="font-mono-num">rekap</code>, <code class="font-mono-num">untung</code>).</div>
+                                </div>
+                            </label>
+
+                            <label class="m3-row-card flex items-start gap-3 cursor-pointer">
+                                <input type="radio" name="ai_mode" value="finance" class="mt-0.5" {{ $currentAiMode === 'finance' ? 'checked' : '' }}>
+                                <div>
+                                    <div class="text-xs font-semibold text-blue-700 dark:text-blue-300">Mode Manajemen Keuangan (Baca + Ubah Database)</div>
+                                    <div class="text-[11px] text-muted">AI punya akses membaca &amp; mengubah transaksi, dompet, saldo opname, anggaran, analisis arus kas, dan foto struk. Tetap tercatat di log.</div>
+                                </div>
+                            </label>
+
+                            <label class="m3-row-card flex items-start gap-3 cursor-pointer">
+                                <input type="radio" name="ai_mode" value="chat" class="mt-0.5" {{ $currentAiMode === 'chat' ? 'checked' : '' }}>
+                                <div>
+                                    <div class="text-xs font-semibold text-sky-700 dark:text-sky-300">Mode Chatbot Biasa (Seperti Gemini + Baca Database, Tanpa Log)</div>
+                                    <div class="text-[11px] text-muted">Bebas tanya apa pun seperti aplikasi Gemini, tetap bisa membaca saldo/laporan web bila ditanya, tidak mengubah data, dan <strong>tidak mencatat log ke database</strong>.</div>
+                                </div>
+                            </label>
+                        </fieldset>
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
@@ -283,9 +314,9 @@
                         <div class="font-mono-num text-muted">"wifi konter 345rb bca"</div>
                     </div>
                     <div class="m3-row-card space-y-1">
-                        <div class="font-bold text-blue-700 dark:text-blue-300">Cek Laporan &amp; Undo</div>
-                        <div class="font-mono-num">"saldo" · "rekap" · "untung"</div>
-                        <div class="font-mono-num text-muted">"batal" (hapus tx WA terakhir)</div>
+                        <div class="font-bold text-blue-700 dark:text-blue-300">Cek Laporan, Undo &amp; Ganti Mode AI</div>
+                        <div class="font-mono-num">"saldo" · "rekap" · "untung" · "batal"</div>
+                        <div class="font-mono-num text-muted">"/mode keuangan" · "/mode chat" · "/mode off" · "/reset"</div>
                     </div>
                 </div>
             </section>

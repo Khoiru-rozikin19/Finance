@@ -37,7 +37,51 @@ class WhatsappBotService
         if ($text === '' && ($imageBase64 === null || $imageBase64 === '')) {
             return [
                 'status' => 'ignored',
-                'reply' => 'Pesan kosong. Ketik "menu" untuk melihat contoh format pencatatan.',
+                'reply' => 'Pesan kosong. Ketik "menu" untuk melihat panduan.',
+            ];
+        }
+
+        // 0. Mode switching & memory reset commands work across all modes
+        if ($imageBase64 === null) {
+            $modeReply = $this->tryHandleModeCommand($user, $setting, $text, $dryRun);
+            if ($modeReply !== null) {
+                return [
+                    'status' => 'command',
+                    'reply' => $modeReply,
+                    'transaction' => null,
+                ];
+            }
+        }
+
+        $aiMode = $setting->effectiveAiMode();
+
+        // In Mode Chatbot Biasa ('chat'), skip rule-parser & skip DB logging (wa_logs),
+        // giving Gemini read-only DB access + free general chat!
+        if ($aiMode === 'chat') {
+            $aiResult = $this->aiParser->runAssistant(
+                user: $user,
+                setting: $setting,
+                mode: 'chat',
+                text: $text,
+                imageBase64: $imageBase64,
+                mimeType: $mimeType,
+                rememberMemory: ! $dryRun
+            );
+
+            if ($aiResult === null) {
+                $err = $this->aiParser->getLastError() ?: 'AI Chatbot belum bisa merespons saat ini.';
+
+                return [
+                    'status' => 'failed',
+                    'reply' => "❌ {$err}",
+                    'transaction' => null,
+                ];
+            }
+
+            return [
+                'status' => 'chat',
+                'reply' => $aiResult['reply'],
+                'transaction' => null,
             ];
         }
 
@@ -57,102 +101,185 @@ class WhatsappBotService
         $source = 'wa_rule';
         $payload = $imageBase64 === null ? $this->parseWithRules($user, $setting, $text) : null;
 
-        // 3. AI Fallback / Assistant (transactions, financial Q&A, or general chat)
-        $aiError = null;
-        if ($payload === null && $setting->ai_enabled) {
-            $aiResult = $this->aiParser->parse($user, $setting, $text, $imageBase64, $mimeType);
-            if ($aiResult !== null) {
-                if (($aiResult['intent'] ?? '') === 'reply') {
-                    $aiReply = (string) $aiResult['reply'];
-                    $log = null;
+        if ($payload !== null) {
+            if ($dryRun) {
+                $walletName = Wallet::where('user_id', $user->id)->find($payload['wallet_id'])?->name ?? '-';
+                $catName = ! empty($payload['category_id'])
+                    ? (Category::where('user_id', $user->id)->find($payload['category_id'])?->name ?? '-')
+                    : '-';
 
-                    if (! $dryRun) {
-                        $log = WaLog::create([
-                            'user_id' => $user->id,
-                            'sender_number' => $senderNumber,
-                            'message_type' => $imageBase64 !== null ? 'image' : 'text',
-                            'raw_message' => $text !== '' ? $text : '[Foto]',
-                            'parsed_payload' => ['intent' => 'reply', 'reply' => $aiReply],
-                            'status' => 'chat',
-                            'transaction_id' => null,
-                        ]);
-                    }
-
-                    return [
-                        'status' => 'chat',
-                        'reply' => $aiReply,
-                        'transaction' => null,
-                        'log' => $log,
-                    ];
-                }
-
-                $payload = $aiResult['payload'] ?? null;
-                $source = $imageBase64 !== null ? 'wa_receipt' : 'wa_ai';
-            } else {
-                $aiError = $this->aiParser->getLastError();
+                return [
+                    'status' => 'preview',
+                    'reply' => $this->formatPreviewReply($payload, $walletName, $catName, $source),
+                    'payload' => $payload,
+                ];
             }
-        }
 
-        if ($payload === null) {
-            $errorMsg = $aiError ?: ($imageBase64 !== null
-                ? 'Foto struk belum bisa dibaca (aktifkan AI Gemini di menu Bot WhatsApp).'
-                : 'Nominal atau format transaksi belum dikenali. Contoh: "makan 20rb cash" atau "tsel 20rb m 20150 j 22rb cash".');
+            $payload['source'] = $source;
+            $payload['raw_message'] = $text;
+            $tx = $this->ledger->recordTransaction($user, $payload);
 
-            $log = null;
-            if (! $dryRun) {
-                $log = WaLog::create([
-                    'user_id' => $user->id,
-                    'sender_number' => $senderNumber,
-                    'message_type' => $imageBase64 !== null ? 'image' : 'text',
-                    'raw_message' => $text !== '' ? $text : '[Foto Struk]',
-                    'parsed_payload' => null,
-                    'status' => 'failed',
-                    'error_message' => $errorMsg,
-                ]);
-            }
+            $log = WaLog::create([
+                'user_id' => $user->id,
+                'sender_number' => $senderNumber,
+                'message_type' => 'text',
+                'raw_message' => $payload['raw_message'],
+                'parsed_payload' => $payload,
+                'status' => 'processed',
+                'transaction_id' => $tx->id,
+            ]);
 
             return [
-                'status' => 'failed',
-                'reply' => "❌ {$errorMsg}",
-                'transaction' => null,
+                'status' => 'processed',
+                'reply' => $this->formatSuccessReply($tx),
+                'transaction' => $tx,
                 'log' => $log,
             ];
         }
 
-        if ($dryRun) {
-            $walletName = Wallet::where('user_id', $user->id)->find($payload['wallet_id'])?->name ?? '-';
-            $catName = ! empty($payload['category_id'])
-                ? (Category::where('user_id', $user->id)->find($payload['category_id'])?->name ?? '-')
-                : '-';
+        // 3. Mode Manajemen Keuangan AI (full read + write DB tools via Function Calling)
+        $aiError = null;
+        if ($aiMode === 'finance') {
+            $effectiveMode = $dryRun ? 'chat' : 'finance';
+            $aiResult = $this->aiParser->runAssistant(
+                user: $user,
+                setting: $setting,
+                mode: $effectiveMode,
+                text: $text,
+                imageBase64: $imageBase64,
+                mimeType: $mimeType,
+                rememberMemory: ! $dryRun
+            );
 
-            return [
-                'status' => 'preview',
-                'reply' => $this->formatPreviewReply($payload, $walletName, $catName, $source),
-                'payload' => $payload,
-            ];
+            if ($aiResult !== null) {
+                $touchedTxId = $aiResult['transaction_id'] ?? null;
+                $tx = $touchedTxId ? Transaction::where('user_id', $user->id)->find($touchedTxId) : null;
+                $usedWrite = collect($aiResult['used_tools'] ?? [])->intersect([
+                    'create_transaction',
+                    'update_transaction',
+                    'delete_transaction',
+                    'adjust_wallet_balance',
+                    'manage_wallet',
+                    'manage_category_or_budget',
+                ])->isNotEmpty();
+
+                $logStatus = ($tx !== null || $usedWrite) ? 'processed' : 'chat';
+                $log = null;
+
+                if (! $dryRun) {
+                    $log = WaLog::create([
+                        'user_id' => $user->id,
+                        'sender_number' => $senderNumber,
+                        'message_type' => $imageBase64 !== null ? 'image' : 'text',
+                        'raw_message' => $text !== '' ? $text : '[Foto]',
+                        'parsed_payload' => [
+                            'mode' => 'finance',
+                            'tools' => $aiResult['used_tools'] ?? [],
+                            'reply' => $aiResult['reply'],
+                        ],
+                        'status' => $logStatus,
+                        'transaction_id' => $tx?->id,
+                    ]);
+                }
+
+                return [
+                    'status' => $logStatus,
+                    'reply' => $aiResult['reply'],
+                    'transaction' => $tx,
+                    'log' => $log,
+                ];
+            }
+
+            $aiError = $this->aiParser->getLastError();
         }
 
-        $payload['source'] = $source;
-        $payload['raw_message'] = $text !== '' ? $text : '[Foto Struk]';
+        $errorMsg = $aiError ?: ($imageBase64 !== null
+            ? 'Foto struk belum bisa dibaca (aktifkan Mode Manajemen Keuangan AI di menu Bot WhatsApp).'
+            : 'Nominal atau format transaksi belum dikenali. Contoh: "makan 20rb cash" atau aktifkan Mode Manajemen Keuangan (/mode keuangan).');
 
-        $tx = $this->ledger->recordTransaction($user, $payload);
-
-        $log = WaLog::create([
-            'user_id' => $user->id,
-            'sender_number' => $senderNumber,
-            'message_type' => $imageBase64 !== null ? 'image' : 'text',
-            'raw_message' => $payload['raw_message'],
-            'parsed_payload' => $payload,
-            'status' => 'processed',
-            'transaction_id' => $tx->id,
-        ]);
+        $log = null;
+        if (! $dryRun) {
+            $log = WaLog::create([
+                'user_id' => $user->id,
+                'sender_number' => $senderNumber,
+                'message_type' => $imageBase64 !== null ? 'image' : 'text',
+                'raw_message' => $text !== '' ? $text : '[Foto Struk]',
+                'parsed_payload' => null,
+                'status' => 'failed',
+                'error_message' => $errorMsg,
+            ]);
+        }
 
         return [
-            'status' => 'processed',
-            'reply' => $this->formatSuccessReply($tx),
-            'transaction' => $tx,
+            'status' => 'failed',
+            'reply' => "❌ {$errorMsg}",
+            'transaction' => null,
             'log' => $log,
         ];
+    }
+
+    private function tryHandleModeCommand(User $user, WhatsappSetting $setting, string $text, bool $dryRun): ?string
+    {
+        $lower = mb_strtolower(trim($text));
+
+        if (in_array($lower, ['/reset', 'reset chat'], true)) {
+            if (! $dryRun) {
+                $this->aiParser->clearMemory($user);
+            }
+
+            return '🧹 Memori percakapan AI sementara sudah direset.';
+        }
+
+        if (in_array($lower, ['/mode', 'cek mode'], true)) {
+            $label = match ($setting->effectiveAiMode()) {
+                'finance' => 'Mode Manajemen Keuangan (Baca + Ubah DB)',
+                'chat' => 'Mode Chatbot Biasa (Gemini + Baca DB, Tanpa Log)',
+                default => 'Nonaktif (Hanya Rule Parser)',
+            };
+
+            return implode("\n", [
+                "🤖 *Mode AI Aktif:* {$label}",
+                'Ganti mode kapan saja:',
+                '• `/mode keuangan` — Manajemen Keuangan Penuh',
+                '• `/mode chat` — Chatbot Biasa (Tanpa Log)',
+                '• `/mode off` — Matikan Kedua Mode AI',
+                '• `/reset` — Bersihkan riwayat obrolan sementara',
+            ]);
+        }
+
+        if (in_array($lower, ['/mode keuangan', '/mode finance'], true)) {
+            if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
+                return '❌ Provider / API Key AI belum diatur di web `/whatsapp`.';
+            }
+            if (! $dryRun) {
+                $setting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
+                $this->aiParser->clearMemory($user);
+            }
+
+            return '✅ Beralih ke *Mode Manajemen Keuangan*. AI sekarang bisa mencatat, mengedit, menghapus, dan menganalisis database keuanganmu.';
+        }
+
+        if (in_array($lower, ['/mode chat', '/mode chatbot'], true)) {
+            if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
+                return '❌ Provider / API Key AI belum diatur di web `/whatsapp`.';
+            }
+            if (! $dryRun) {
+                $setting->update(['ai_mode' => 'chat', 'ai_enabled' => true]);
+                $this->aiParser->clearMemory($user);
+            }
+
+            return '💬 Beralih ke *Mode Chatbot Biasa*. Kamu bebas bertanya apa saja seperti di aplikasi Gemini (tetap bisa cek isi data web, tanpa mencatat log DB).';
+        }
+
+        if ($lower === '/mode off') {
+            if (! $dryRun) {
+                $setting->update(['ai_mode' => 'off', 'ai_enabled' => false]);
+            }
+
+            return '⛔ Kedua mode AI dimatikan. Bot sekarang hanya memakai Rule Parser cepat & perintah standar (`saldo`, `rekap`, `untung`).';
+        }
+
+        return null;
     }
 
     /**
@@ -222,6 +349,8 @@ class WhatsappBotService
                 '  `wifi konter 345rb bca`',
                 '• *Cek Laporan:*',
                 '  `saldo` · `rekap` · `untung` · `batal`',
+                '• *Mode AI:*',
+                '  `/mode keuangan` · `/mode chat` · `/mode off` · `/reset`',
             ]);
         }
 

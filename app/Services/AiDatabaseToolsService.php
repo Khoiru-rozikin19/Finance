@@ -1,0 +1,798 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Budget;
+use App\Models\Category;
+use App\Models\Transaction;
+use App\Models\User;
+use App\Models\Wallet;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
+use Throwable;
+
+class AiDatabaseToolsService
+{
+    /** @var list<int> */
+    private array $touchedTransactionIds = [];
+
+    public function __construct(
+        private readonly LedgerService $ledger,
+    ) {}
+
+    public function resetTurnTracking(): void
+    {
+        $this->touchedTransactionIds = [];
+    }
+
+    public function getLastTouchedTransactionId(): ?int
+    {
+        if ($this->touchedTransactionIds === []) {
+            return null;
+        }
+
+        return $this->touchedTransactionIds[count($this->touchedTransactionIds) - 1];
+    }
+
+    /**
+     * Gemini Function Declarations (Read tools always included; Write tools only when $allowWrites is true).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getDeclarations(bool $allowWrites): array
+    {
+        $readTools = [
+            [
+                'name' => 'get_wallets',
+                'description' => 'Ambil daftar semua dompet beserta saldo terkini, tipe, alias WA, dan total saldo.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'include_archived' => [
+                            'type' => 'BOOLEAN',
+                            'description' => 'Set true jika ingin menampilkan dompet yang sudah diarsipkan juga.',
+                        ],
+                    ],
+                ],
+            ],
+            [
+                'name' => 'query_transactions',
+                'description' => 'Cari dan filter daftar transaksi dari database beserta ringkasan total nominal, modal, dan laba.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'scope' => ['type' => 'STRING', 'description' => 'Filter ruang: all, pribadi, atau konter.'],
+                        'type' => ['type' => 'STRING', 'description' => 'Filter jenis: all, sale, expense, income, atau transfer.'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama atau alias dompet, misal Cash, DANA, BCA.'],
+                        'category_name' => ['type' => 'STRING', 'description' => 'Nama kategori (opsional).'],
+                        'start_date' => ['type' => 'STRING', 'description' => 'Tanggal mulai format YYYY-MM-DD (opsional).'],
+                        'end_date' => ['type' => 'STRING', 'description' => 'Tanggal akhir format YYYY-MM-DD (opsional).'],
+                        'search' => ['type' => 'STRING', 'description' => 'Kata kunci keterangan/chat mentah (opsional).'],
+                        'limit' => ['type' => 'INTEGER', 'description' => 'Maksimal baris yang dikembalikan (default 20, maks 40).'],
+                    ],
+                ],
+            ],
+            [
+                'name' => 'get_financial_summary',
+                'description' => 'Hitung laporan lengkap pemasukan, pengeluaran, omzet konter, modal terpakai, laba bersih konter, dan pengeluaran per kategori untuk rentang tanggal tertentu.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'start_date' => ['type' => 'STRING', 'description' => 'Tanggal mulai YYYY-MM-DD (default awal bulan ini).'],
+                        'end_date' => ['type' => 'STRING', 'description' => 'Tanggal akhir YYYY-MM-DD (default hari ini).'],
+                    ],
+                ],
+            ],
+            [
+                'name' => 'get_categories_and_budgets',
+                'description' => 'Ambil daftar kategori (konter & pribadi) beserta batas anggaran bulanan dan realisasi pemakaiannya.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'month' => ['type' => 'STRING', 'description' => 'Bulan target format YYYY-MM (default bulan berjalan).'],
+                    ],
+                ],
+            ],
+        ];
+
+        if (! $allowWrites) {
+            return $readTools;
+        }
+
+        $writeTools = [
+            [
+                'name' => 'create_transaction',
+                'description' => 'Catat transaksi baru ke database dan perbarui saldo dompet secara otomatis.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'scope' => ['type' => 'STRING', 'description' => 'Wajib: pribadi atau konter.'],
+                        'type' => ['type' => 'STRING', 'description' => 'Wajib: sale, expense, income, atau transfer.'],
+                        'title' => ['type' => 'STRING', 'description' => 'Keterangan singkat transaksi.'],
+                        'amount' => ['type' => 'INTEGER', 'description' => 'Nominal utama (untuk sale = total harga jual diterima dari pelanggan).'],
+                        'cost_amount' => ['type' => 'INTEGER', 'description' => 'Harga modal (khusus type sale; selain sale isi 0).'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama/alias dompet utama (penerima uang untuk sale/income, sumber untuk expense/transfer).'],
+                        'target_wallet_name' => ['type' => 'STRING', 'description' => 'Dompet tujuan untuk transfer, atau dompet asal modal yang dipotong untuk sale (misal Order Kuota atau DANA).'],
+                        'category_name' => ['type' => 'STRING', 'description' => 'Nama kategori jika ada yang cocok (opsional).'],
+                        'transacted_at' => ['type' => 'STRING', 'description' => 'Waktu transaksi ISO / YYYY-MM-DD HH:MM (opsional, default sekarang).'],
+                        'notes' => ['type' => 'STRING', 'description' => 'Catatan tambahan (opsional).'],
+                    ],
+                    'required' => ['scope', 'type', 'title', 'amount', 'wallet_name'],
+                ],
+            ],
+            [
+                'name' => 'update_transaction',
+                'description' => 'Ubah transaksi yang sudah ada berdasarkan transaction_id, sekaligus menghitung ulang saldo dompet lama dan baru.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'transaction_id' => ['type' => 'INTEGER', 'description' => 'ID transaksi yang akan diubah (cari dulu via query_transactions).'],
+                        'scope' => ['type' => 'STRING', 'description' => 'pribadi atau konter (opsional).'],
+                        'type' => ['type' => 'STRING', 'description' => 'sale, expense, income, atau transfer (opsional).'],
+                        'title' => ['type' => 'STRING', 'description' => 'Keterangan baru (opsional).'],
+                        'amount' => ['type' => 'INTEGER', 'description' => 'Nominal/harga jual baru (opsional).'],
+                        'cost_amount' => ['type' => 'INTEGER', 'description' => 'Harga modal baru untuk sale (opsional).'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama/alias dompet utama baru (opsional).'],
+                        'target_wallet_name' => ['type' => 'STRING', 'description' => 'Nama/alias dompet target/modal baru (opsional, kirim "-" untuk mengosongkan).'],
+                        'category_name' => ['type' => 'STRING', 'description' => 'Nama kategori baru (opsional).'],
+                        'notes' => ['type' => 'STRING', 'description' => 'Catatan baru (opsional).'],
+                    ],
+                    'required' => ['transaction_id'],
+                ],
+            ],
+            [
+                'name' => 'delete_transaction',
+                'description' => 'Hapus 1 transaksi tertentu berdasarkan transaction_id dan mengembalikan mutasi saldonya ke dompet terkait.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'transaction_id' => ['type' => 'INTEGER', 'description' => 'ID transaksi yang akan dihapus (cari dulu via query_transactions).'],
+                    ],
+                    'required' => ['transaction_id'],
+                ],
+            ],
+            [
+                'name' => 'adjust_wallet_balance',
+                'description' => 'Opname / sesuaikan saldo suatu dompet ke nominal fisik nyata saat ini dan catat selisihnya.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama atau alias dompet.'],
+                        'actual_balance' => ['type' => 'INTEGER', 'description' => 'Saldo nyata terbaru dalam rupiah.'],
+                        'notes' => ['type' => 'STRING', 'description' => 'Alasan penyesuaian (opsional).'],
+                    ],
+                    'required' => ['wallet_name', 'actual_balance'],
+                ],
+            ],
+            [
+                'name' => 'manage_wallet',
+                'description' => 'Tambah dompet baru, ubah nama/alias dompet, atau arsipkan dompet.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'action' => ['type' => 'STRING', 'description' => 'create, update, atau archive.'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'Nama dompet yang ingin dibuat atau dicari.'],
+                        'new_name' => ['type' => 'STRING', 'description' => 'Nama baru (khusus update).'],
+                        'type' => ['type' => 'STRING', 'description' => 'bank, ewallet, cash, server_pulsa, atau savings.'],
+                        'initial_balance' => ['type' => 'INTEGER', 'description' => 'Saldo awal untuk action create.'],
+                        'aliases' => [
+                            'type' => 'ARRAY',
+                            'items' => ['type' => 'STRING'],
+                            'description' => 'Daftar kata kunci alias WA.',
+                        ],
+                        'is_server_balance' => ['type' => 'BOOLEAN', 'description' => 'True jika dompet ini adalah saldo server pulsa.'],
+                    ],
+                    'required' => ['action', 'wallet_name'],
+                ],
+            ],
+            [
+                'name' => 'manage_category_or_budget',
+                'description' => 'Buat kategori baru atau atur batas anggaran bulanan untuk kategori tertentu.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'action' => ['type' => 'STRING', 'description' => 'create_category atau set_budget.'],
+                        'name' => ['type' => 'STRING', 'description' => 'Nama kategori.'],
+                        'scope' => ['type' => 'STRING', 'description' => 'pribadi atau konter (untuk create_category).'],
+                        'type' => ['type' => 'STRING', 'description' => 'expense, income, sale, atau transfer (untuk create_category).'],
+                        'keywords' => [
+                            'type' => 'ARRAY',
+                            'items' => ['type' => 'STRING'],
+                            'description' => 'Kata kunci WA untuk create_category.',
+                        ],
+                        'month' => ['type' => 'STRING', 'description' => 'Bulan anggaran YYYY-MM untuk set_budget (default bulan ini).'],
+                        'limit_amount' => ['type' => 'INTEGER', 'description' => 'Nominal batas anggaran untuk set_budget.'],
+                    ],
+                    'required' => ['action', 'name'],
+                ],
+            ],
+        ];
+
+        return array_merge($readTools, $writeTools);
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    public function execute(User $user, string $name, array $args, bool $allowWrites, string $rawMessage = ''): array
+    {
+        $writeTools = [
+            'create_transaction',
+            'update_transaction',
+            'delete_transaction',
+            'adjust_wallet_balance',
+            'manage_wallet',
+            'manage_category_or_budget',
+        ];
+
+        if (in_array($name, $writeTools, true) && ! $allowWrites) {
+            return [
+                'ok' => false,
+                'error' => 'Aksi ditolak: saat ini Bot dalam Mode Chatbot Biasa (hanya baca). Minta user mengaktifkan Mode Manajemen Keuangan (/mode keuangan) untuk mengubah data.',
+            ];
+        }
+
+        try {
+            return match ($name) {
+                'get_wallets' => $this->toolGetWallets($user, (bool) ($args['include_archived'] ?? false)),
+                'query_transactions' => $this->toolQueryTransactions($user, $args),
+                'get_financial_summary' => $this->toolGetFinancialSummary($user, $args),
+                'get_categories_and_budgets' => $this->toolGetCategoriesAndBudgets($user, (string) ($args['month'] ?? '')),
+                'create_transaction' => $this->toolCreateTransaction($user, $args, $rawMessage),
+                'update_transaction' => $this->toolUpdateTransaction($user, $args),
+                'delete_transaction' => $this->toolDeleteTransaction($user, (int) ($args['transaction_id'] ?? 0)),
+                'adjust_wallet_balance' => $this->toolAdjustWalletBalance($user, $args),
+                'manage_wallet' => $this->toolManageWallet($user, $args),
+                'manage_category_or_budget' => $this->toolManageCategoryOrBudget($user, $args),
+                default => ['ok' => false, 'error' => "Tool '{$name}' tidak dikenal."],
+            };
+        } catch (Throwable $e) {
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function toolGetWallets(User $user, bool $includeArchived): array
+    {
+        $query = $user->wallets();
+        if (! $includeArchived) {
+            $query->where('is_active', true);
+        }
+
+        $wallets = $query->get();
+
+        return [
+            'ok' => true,
+            'total_active_balance' => (int) $wallets->where('is_active', true)->sum('balance'),
+            'total_server_balance' => (int) $wallets->where('is_active', true)->where('is_server_balance', true)->sum('balance'),
+            'wallets' => $wallets->map(fn (Wallet $w) => [
+                'id' => $w->id,
+                'name' => $w->name,
+                'type' => $w->type,
+                'balance' => $w->balance,
+                'aliases' => $w->aliases ?? [],
+                'is_server_balance' => $w->is_server_balance,
+                'is_active' => $w->is_active,
+            ])->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolQueryTransactions(User $user, array $args): array
+    {
+        $query = Transaction::query()
+            ->where('user_id', $user->id)
+            ->with(['wallet', 'targetWallet', 'category']);
+
+        $scope = (string) ($args['scope'] ?? 'all');
+        if (in_array($scope, ['pribadi', 'konter'], true)) {
+            $query->where('scope', $scope);
+        }
+
+        $type = (string) ($args['type'] ?? 'all');
+        if (in_array($type, ['sale', 'expense', 'income', 'transfer'], true)) {
+            $query->where('type', $type);
+        }
+
+        if (! empty($args['wallet_name'])) {
+            $wallet = $this->findWalletByNameOrAlias($user, (string) $args['wallet_name']);
+            if ($wallet) {
+                $query->where(fn (Builder $q) => $q->where('wallet_id', $wallet->id)->orWhere('target_wallet_id', $wallet->id));
+            }
+        }
+
+        if (! empty($args['category_name'])) {
+            $cat = $this->findCategoryByName($user, (string) $args['category_name']);
+            if ($cat) {
+                $query->where('category_id', $cat->id);
+            }
+        }
+
+        if (! empty($args['start_date'])) {
+            $query->where('transacted_at', '>=', CarbonImmutable::parse((string) $args['start_date'])->startOfDay());
+        }
+
+        if (! empty($args['end_date'])) {
+            $query->where('transacted_at', '<=', CarbonImmutable::parse((string) $args['end_date'])->endOfDay());
+        }
+
+        if (! empty($args['search'])) {
+            $term = '%'.trim((string) $args['search']).'%';
+            $query->where(fn (Builder $q) => $q->where('title', 'like', $term)
+                ->orWhere('raw_message', 'like', $term)
+                ->orWhere('notes', 'like', $term));
+        }
+
+        $allMatching = (clone $query)->get(['id', 'type', 'amount', 'cost_amount']);
+        $limit = min(40, max(1, (int) ($args['limit'] ?? 20)));
+
+        $items = $query->latest('transacted_at')->latest('id')->limit($limit)->get();
+
+        return [
+            'ok' => true,
+            'total_matched' => $allMatching->count(),
+            'summary' => [
+                'total_in_or_omzet' => (int) $allMatching->whereIn('type', ['income', 'sale'])->sum('amount'),
+                'total_expense' => (int) $allMatching->where('type', 'expense')->sum('amount'),
+                'total_sale_cost' => (int) $allMatching->where('type', 'sale')->sum('cost_amount'),
+                'total_sale_profit' => (int) $allMatching->where('type', 'sale')->sum(fn ($t) => (int) $t->amount - (int) $t->cost_amount),
+            ],
+            'transactions' => $items->map(fn (Transaction $t) => [
+                'id' => $t->id,
+                'transacted_at' => $t->transacted_at->format('Y-m-d H:i'),
+                'scope' => $t->scope,
+                'type' => $t->type,
+                'title' => $t->title,
+                'amount' => $t->amount,
+                'cost_amount' => $t->cost_amount,
+                'profit' => $t->profitAmount(),
+                'wallet' => $t->wallet?->name,
+                'target_wallet' => $t->targetWallet?->name,
+                'category' => $t->category?->name,
+                'source' => $t->source,
+                'raw_message' => $t->raw_message,
+                'notes' => $t->notes,
+            ])->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolGetFinancialSummary(User $user, array $args): array
+    {
+        $now = CarbonImmutable::now();
+        $start = ! empty($args['start_date'])
+            ? CarbonImmutable::parse((string) $args['start_date'])->startOfDay()
+            : $now->startOfMonth();
+        $end = ! empty($args['end_date'])
+            ? CarbonImmutable::parse((string) $args['end_date'])->endOfDay()
+            : $now->endOfDay();
+
+        $rows = $user->transactions()
+            ->with('category')
+            ->whereBetween('transacted_at', [$start, $end])
+            ->get();
+
+        $konterOmzet = (int) $rows->where('scope', 'konter')->whereIn('type', ['sale', 'income'])->sum('amount');
+        $konterModal = (int) $rows->where('type', 'sale')->sum('cost_amount');
+        $konterGrossSaleProfit = (int) $rows->where('type', 'sale')->sum(fn (Transaction $t) => $t->profitAmount());
+        $konterIncomeOther = (int) $rows->where('scope', 'konter')->where('type', 'income')->sum('amount');
+        $konterExpense = (int) $rows->where('scope', 'konter')->where('type', 'expense')->sum('amount');
+        $konterNetProfit = $konterGrossSaleProfit + $konterIncomeOther - $konterExpense;
+
+        $pribadiIncome = (int) $rows->where('scope', 'pribadi')->where('type', 'income')->sum('amount');
+        $pribadiExpense = (int) $rows->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
+
+        $byCategory = $rows->where('type', 'expense')
+            ->groupBy(fn (Transaction $t) => ($t->category?->name ?? 'Tanpa Kategori')." ({$t->scope})")
+            ->map(fn ($group) => [
+                'count' => $group->count(),
+                'total' => (int) $group->sum('amount'),
+            ])
+            ->sortByDesc('total')
+            ->all();
+
+        return [
+            'ok' => true,
+            'period' => [
+                'start' => $start->format('Y-m-d'),
+                'end' => $end->format('Y-m-d'),
+                'transaction_count' => $rows->count(),
+            ],
+            'konter' => [
+                'omzet_penjualan' => $konterOmzet,
+                'modal_terpakai' => $konterModal,
+                'laba_kotor_penjualan' => $konterGrossSaleProfit,
+                'jasa_admin_lain' => $konterIncomeOther,
+                'biaya_operasional' => $konterExpense,
+                'laba_bersih' => $konterNetProfit,
+            ],
+            'pribadi' => [
+                'pemasukan' => $pribadiIncome,
+                'pengeluaran' => $pribadiExpense,
+            ],
+            'pengeluaran_per_kategori' => $byCategory,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function toolGetCategoriesAndBudgets(User $user, string $month): array
+    {
+        $monthKey = preg_match('/^\d{4}-\d{2}$/', $month) ? $month : CarbonImmutable::now()->format('Y-m');
+        $start = CarbonImmutable::createFromFormat('Y-m', $monthKey)->startOfMonth();
+        $end = $start->endOfMonth();
+
+        $spentByCategory = $user->transactions()
+            ->where('type', 'expense')
+            ->whereBetween('transacted_at', [$start, $end])
+            ->selectRaw('category_id, COALESCE(SUM(amount), 0) as total_spent')
+            ->groupBy('category_id')
+            ->pluck('total_spent', 'category_id');
+
+        $categories = $user->categories()->get();
+        $budgets = $user->budgets()->with('category')->where('month', $monthKey)->get();
+
+        return [
+            'ok' => true,
+            'month' => $monthKey,
+            'categories' => $categories->map(fn (Category $c) => [
+                'id' => $c->id,
+                'name' => $c->name,
+                'scope' => $c->scope,
+                'type' => $c->type,
+                'keywords' => $c->keywords ?? [],
+            ])->values()->all(),
+            'budgets' => $budgets->map(function (Budget $b) use ($spentByCategory) {
+                $spent = (int) ($spentByCategory[$b->category_id] ?? 0);
+
+                return [
+                    'id' => $b->id,
+                    'category' => $b->category?->name,
+                    'limit_amount' => $b->limit_amount,
+                    'spent_amount' => $spent,
+                    'remaining_amount' => $b->limit_amount - $spent,
+                ];
+            })->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolCreateTransaction(User $user, array $args, string $rawMessage): array
+    {
+        $wallet = $this->findWalletByNameOrAlias($user, (string) ($args['wallet_name'] ?? ''));
+        if (! $wallet) {
+            return ['ok' => false, 'error' => 'Dompet "'.($args['wallet_name'] ?? '').'" tidak ditemukan.'];
+        }
+
+        $targetWallet = null;
+        if (! empty($args['target_wallet_name'])) {
+            $targetWallet = $this->findWalletByNameOrAlias($user, (string) $args['target_wallet_name']);
+            if (! $targetWallet) {
+                return ['ok' => false, 'error' => 'Dompet tujuan/modal "'.$args['target_wallet_name'].'" tidak ditemukan.'];
+            }
+        }
+
+        $category = ! empty($args['category_name'])
+            ? $this->findCategoryByName($user, (string) $args['category_name'])
+            : null;
+
+        $tx = $this->ledger->recordTransaction($user, [
+            'scope' => in_array($args['scope'] ?? '', ['pribadi', 'konter'], true) ? $args['scope'] : 'pribadi',
+            'type' => in_array($args['type'] ?? '', ['sale', 'expense', 'income', 'transfer'], true) ? $args['type'] : 'expense',
+            'wallet_id' => $wallet->id,
+            'target_wallet_id' => $targetWallet?->id,
+            'category_id' => $category?->id,
+            'title' => (string) $args['title'],
+            'amount' => max(1, (int) $args['amount']),
+            'cost_amount' => max(0, (int) ($args['cost_amount'] ?? 0)),
+            'source' => 'wa_ai',
+            'raw_message' => $rawMessage !== '' ? $rawMessage : null,
+            'notes' => $args['notes'] ?? null,
+            'transacted_at' => $args['transacted_at'] ?? null,
+        ]);
+
+        $this->touchedTransactionIds[] = $tx->id;
+
+        return [
+            'ok' => true,
+            'transaction_id' => $tx->id,
+            'title' => $tx->title,
+            'amount' => $tx->amount,
+            'cost_amount' => $tx->cost_amount,
+            'profit' => $tx->profitAmount(),
+            'wallet_balance_after' => $tx->wallet?->balance,
+            'target_wallet_balance_after' => $tx->targetWallet?->balance,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolUpdateTransaction(User $user, array $args): array
+    {
+        $tx = Transaction::where('user_id', $user->id)->find((int) ($args['transaction_id'] ?? 0));
+        if (! $tx) {
+            return ['ok' => false, 'error' => 'Transaksi tidak ditemukan.'];
+        }
+
+        $walletId = $tx->wallet_id;
+        if (! empty($args['wallet_name'])) {
+            $w = $this->findWalletByNameOrAlias($user, (string) $args['wallet_name']);
+            if (! $w) {
+                return ['ok' => false, 'error' => 'Dompet "'.$args['wallet_name'].'" tidak ditemukan.'];
+            }
+            $walletId = $w->id;
+        }
+
+        $targetWalletId = $tx->target_wallet_id;
+        if (array_key_exists('target_wallet_name', $args)) {
+            $twName = trim((string) $args['target_wallet_name']);
+            if ($twName === '' || $twName === '-') {
+                $targetWalletId = null;
+            } else {
+                $tw = $this->findWalletByNameOrAlias($user, $twName);
+                if (! $tw) {
+                    return ['ok' => false, 'error' => 'Dompet target/modal "'.$twName.'" tidak ditemukan.'];
+                }
+                $targetWalletId = $tw->id;
+            }
+        }
+
+        $categoryId = $tx->category_id;
+        if (! empty($args['category_name'])) {
+            $cat = $this->findCategoryByName($user, (string) $args['category_name']);
+            if ($cat) {
+                $categoryId = $cat->id;
+            }
+        }
+
+        $updated = $this->ledger->updateTransaction($user, $tx, [
+            'scope' => $args['scope'] ?? $tx->scope,
+            'type' => $args['type'] ?? $tx->type,
+            'wallet_id' => $walletId,
+            'target_wallet_id' => $targetWalletId,
+            'category_id' => $categoryId,
+            'title' => $args['title'] ?? $tx->title,
+            'amount' => $args['amount'] ?? $tx->amount,
+            'cost_amount' => $args['cost_amount'] ?? $tx->cost_amount,
+            'notes' => $args['notes'] ?? $tx->notes,
+        ]);
+
+        $this->touchedTransactionIds[] = $updated->id;
+
+        return [
+            'ok' => true,
+            'transaction_id' => $updated->id,
+            'title' => $updated->title,
+            'amount' => $updated->amount,
+            'cost_amount' => $updated->cost_amount,
+            'wallet_balance_after' => $updated->wallet?->balance,
+            'target_wallet_balance_after' => $updated->targetWallet?->balance,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function toolDeleteTransaction(User $user, int $transactionId): array
+    {
+        $tx = Transaction::where('user_id', $user->id)->find($transactionId);
+        if (! $tx) {
+            return ['ok' => false, 'error' => "Transaksi #{$transactionId} tidak ditemukan."];
+        }
+
+        $title = $tx->title;
+        $amount = $tx->amount;
+        $this->ledger->deleteTransaction($user, $tx);
+
+        return [
+            'ok' => true,
+            'deleted_id' => $transactionId,
+            'deleted_title' => $title,
+            'reverted_amount' => $amount,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolAdjustWalletBalance(User $user, array $args): array
+    {
+        $wallet = $this->findWalletByNameOrAlias($user, (string) ($args['wallet_name'] ?? ''));
+        if (! $wallet) {
+            return ['ok' => false, 'error' => 'Dompet tidak ditemukan.'];
+        }
+
+        $actualBalance = max(0, (int) ($args['actual_balance'] ?? 0));
+        $tx = $this->ledger->adjustWalletBalance($user, $wallet, $actualBalance, $args['notes'] ?? null);
+        if ($tx) {
+            $this->touchedTransactionIds[] = $tx->id;
+        }
+
+        return [
+            'ok' => true,
+            'wallet' => $wallet->name,
+            'new_balance' => $actualBalance,
+            'adjustment_tx_id' => $tx?->id,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolManageWallet(User $user, array $args): array
+    {
+        $action = (string) ($args['action'] ?? '');
+        $walletName = trim((string) ($args['wallet_name'] ?? ''));
+
+        if ($action === 'create') {
+            $type = in_array($args['type'] ?? '', ['bank', 'ewallet', 'cash', 'server_pulsa', 'savings'], true)
+                ? $args['type']
+                : 'bank';
+            $isServer = (bool) ($args['is_server_balance'] ?? ($type === 'server_pulsa'));
+            $aliases = collect($args['aliases'] ?? [])->map(fn ($v) => trim(mb_strtolower((string) $v)))->filter()->values()->all();
+            if ($aliases === []) {
+                $aliases = [mb_strtolower($walletName)];
+            }
+
+            $wallet = Wallet::create([
+                'user_id' => $user->id,
+                'name' => $walletName,
+                'type' => $type,
+                'balance' => max(0, (int) ($args['initial_balance'] ?? 0)),
+                'aliases' => $aliases,
+                'is_server_balance' => $isServer,
+                'is_active' => true,
+                'sort_order' => ((int) $user->wallets()->max('sort_order')) + 1,
+            ]);
+
+            return ['ok' => true, 'wallet_id' => $wallet->id, 'name' => $wallet->name, 'balance' => $wallet->balance];
+        }
+
+        $wallet = $this->findWalletByNameOrAlias($user, $walletName, includeArchived: true);
+        if (! $wallet) {
+            return ['ok' => false, 'error' => "Dompet \"{$walletName}\" tidak ditemukan."];
+        }
+
+        if ($action === 'archive') {
+            $wallet->update(['is_active' => false]);
+
+            return ['ok' => true, 'archived_wallet' => $wallet->name];
+        }
+
+        if ($action === 'update') {
+            $updates = [];
+            if (! empty($args['new_name'])) {
+                $updates['name'] = trim((string) $args['new_name']);
+            }
+            if (in_array($args['type'] ?? '', ['bank', 'ewallet', 'cash', 'server_pulsa', 'savings'], true)) {
+                $updates['type'] = $args['type'];
+            }
+            if (isset($args['aliases']) && is_array($args['aliases'])) {
+                $updates['aliases'] = collect($args['aliases'])->map(fn ($v) => trim(mb_strtolower((string) $v)))->filter()->values()->all();
+            }
+            if (array_key_exists('is_server_balance', $args)) {
+                $updates['is_server_balance'] = (bool) $args['is_server_balance'];
+            }
+            $wallet->update($updates);
+
+            return ['ok' => true, 'updated_wallet' => $wallet->fresh()?->name];
+        }
+
+        return ['ok' => false, 'error' => 'Aksi manage_wallet tidak valid.'];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolManageCategoryOrBudget(User $user, array $args): array
+    {
+        $action = (string) ($args['action'] ?? '');
+        $name = trim((string) ($args['name'] ?? ''));
+
+        if ($action === 'create_category') {
+            $cat = Category::create([
+                'user_id' => $user->id,
+                'name' => $name,
+                'scope' => in_array($args['scope'] ?? '', ['pribadi', 'konter'], true) ? $args['scope'] : 'pribadi',
+                'type' => in_array($args['type'] ?? '', ['expense', 'income', 'sale', 'transfer'], true) ? $args['type'] : 'expense',
+                'keywords' => collect($args['keywords'] ?? [])->map(fn ($v) => trim(mb_strtolower((string) $v)))->filter()->values()->all(),
+                'sort_order' => ((int) $user->categories()->max('sort_order')) + 1,
+            ]);
+
+            return ['ok' => true, 'category_id' => $cat->id, 'name' => $cat->name];
+        }
+
+        if ($action === 'set_budget') {
+            $cat = $this->findCategoryByName($user, $name);
+            if (! $cat) {
+                return ['ok' => false, 'error' => "Kategori \"{$name}\" tidak ditemukan."];
+            }
+
+            $month = preg_match('/^\d{4}-\d{2}$/', (string) ($args['month'] ?? ''))
+                ? (string) $args['month']
+                : CarbonImmutable::now()->format('Y-m');
+
+            $budget = Budget::updateOrCreate(
+                ['user_id' => $user->id, 'category_id' => $cat->id, 'month' => $month],
+                ['limit_amount' => max(1000, (int) ($args['limit_amount'] ?? 0))]
+            );
+
+            return ['ok' => true, 'category' => $cat->name, 'month' => $month, 'limit_amount' => $budget->limit_amount];
+        }
+
+        return ['ok' => false, 'error' => 'Aksi manage_category_or_budget tidak valid.'];
+    }
+
+    private function findWalletByNameOrAlias(User $user, string $query, bool $includeArchived = false): ?Wallet
+    {
+        $needle = trim(mb_strtolower($query));
+        if ($needle === '') {
+            return null;
+        }
+
+        $wallets = $user->wallets()
+            ->when(! $includeArchived, fn ($q) => $q->where('is_active', true))
+            ->get();
+
+        // Exact name or exact alias match first
+        foreach ($wallets as $w) {
+            if (mb_strtolower($w->name) === $needle) {
+                return $w;
+            }
+            foreach ($w->aliases ?? [] as $alias) {
+                if (mb_strtolower(trim((string) $alias)) === $needle) {
+                    return $w;
+                }
+            }
+        }
+
+        // Partial match fallback
+        foreach ($wallets as $w) {
+            if (str_contains(mb_strtolower($w->name), $needle) || str_contains($needle, mb_strtolower($w->name))) {
+                return $w;
+            }
+        }
+
+        return null;
+    }
+
+    private function findCategoryByName(User $user, string $query): ?Category
+    {
+        $needle = trim(mb_strtolower($query));
+        if ($needle === '') {
+            return null;
+        }
+
+        $cats = $user->categories()->get();
+        foreach ($cats as $c) {
+            if (mb_strtolower($c->name) === $needle) {
+                return $c;
+            }
+        }
+        foreach ($cats as $c) {
+            if (str_contains(mb_strtolower($c->name), $needle)) {
+                return $c;
+            }
+        }
+
+        return null;
+    }
+}

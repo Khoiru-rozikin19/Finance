@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Models\Wallet;
+use App\Models\WaLog;
 use App\Models\WhatsappSetting;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -36,10 +37,10 @@ class StageThreeWhatsappTest extends TestCase
             ->put('/whatsapp/settings', [
                 'allowed_numbers_text' => '081234567890, 089988776655',
                 'default_server_wallet_id' => $serverWallet->id,
+                'ai_mode' => 'finance',
                 'ai_provider' => 'gemini',
                 'ai_model' => 'gemini-3.5-flash-lite',
                 'ai_api_key' => 'secret-gemini-key-test',
-                'ai_enabled' => '1',
                 'gateway_url' => 'http://127.0.0.1:3001',
             ])
             ->assertRedirect(route('whatsapp.index'));
@@ -47,6 +48,7 @@ class StageThreeWhatsappTest extends TestCase
         $setting = WhatsappSetting::where('user_id', $user->id)->firstOrFail();
         $this->assertSame(['6281234567890', '6289988776655'], $setting->allowed_numbers);
         $this->assertTrue($setting->ai_enabled);
+        $this->assertSame('finance', $setting->ai_mode);
         $this->assertSame('gemini', $setting->ai_provider);
         $this->assertSame('secret-gemini-key-test', $setting->ai_api_key);
         $this->assertNotSame('secret-gemini-key-test', $setting->getRawOriginal('ai_api_key'));
@@ -134,13 +136,17 @@ class StageThreeWhatsappTest extends TestCase
         $this->assertSame(1, Transaction::where('raw_message', 'tsel 15rb m 15150 j 17rb cash')->where('user_id', $user->id)->count());
     }
 
-    public function test_gemini_ai_fallback_uses_query_key_and_reports_errors(): void
+    public function test_finance_mode_uses_function_calling_to_mutate_db_and_logs(): void
     {
         $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
         $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
         $dana = Wallet::where('user_id', $user->id)->where('name', 'DANA & GoPay')->firstOrFail();
+        $startDana = $dana->balance;
 
         $user->whatsappSetting->update([
+            'ai_mode' => 'finance',
             'ai_enabled' => true,
             'ai_provider' => 'gemini',
             'ai_model' => 'gemini-3.5-flash-lite',
@@ -148,36 +154,55 @@ class StageThreeWhatsappTest extends TestCase
         ]);
 
         Http::fake([
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestKey123' => Http::response([
-                'candidates' => [[
-                    'content' => [
-                        'parts' => [[
-                            'text' => json_encode([
-                                'intent' => 'transaction',
-                                'scope' => 'pribadi',
-                                'type' => 'expense',
-                                'title' => 'Bayar Listrik',
-                                'amount' => 50000,
-                                'cost_amount' => 0,
-                                'wallet_id' => $dana->id,
-                                'target_wallet_id' => null,
-                                'category_id' => null,
-                            ]),
-                        ]],
-                    ],
-                ]],
-            ], 200),
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestKey123' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'functionCall' => [
+                                    'name' => 'create_transaction',
+                                    'args' => [
+                                        'scope' => 'pribadi',
+                                        'type' => 'expense',
+                                        'title' => 'Bayar Listrik Rumah',
+                                        'amount' => 50000,
+                                        'cost_amount' => 0,
+                                        'wallet_name' => 'DANA & GoPay',
+                                    ],
+                                ],
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'text' => '✅ Tercatat! Pengeluaran Bayar Listrik Rumah Rp 50.000 dari DANA & GoPay.',
+                            ]],
+                        ],
+                    ]],
+                ], 200),
         ]);
 
-        $this->actingAs($user)
-            ->post('/whatsapp/simulate', [
-                'message' => 'tadi bayar listrik lima puluh ribu pakai dana',
+        $res = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'tadi bayar listrik rumah lima puluh ribu pakai dana',
             ])
-            ->assertRedirect(route('whatsapp.index'))
-            ->assertSessionHas('wa_test_result', fn (string $r) => str_contains($r, 'wa_ai') && str_contains($r, '50.000'));
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $this->assertStringContainsString('50.000', (string) $res->json('reply'));
+        $dana->refresh();
+        $this->assertSame($startDana - 50000, $dana->balance);
+        $this->assertDatabaseHas('transactions', ['title' => 'Bayar Listrik Rumah', 'amount' => 50000, 'source' => 'wa_ai']);
+        $this->assertDatabaseHas('wa_logs', ['raw_message' => 'tadi bayar listrik rumah lima puluh ribu pakai dana', 'status' => 'processed']);
     }
 
-    public function test_gemini_answers_report_questions_and_general_chat_without_mutating_balances(): void
+    public function test_chat_mode_reads_db_without_logging_and_switches_modes_exclusively_via_wa(): void
     {
         $this->seed(DatabaseSeeder::class);
         config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
@@ -187,42 +212,92 @@ class StageThreeWhatsappTest extends TestCase
         $startCash = $cash->balance;
 
         $user->whatsappSetting->update([
+            'ai_mode' => 'finance',
             'ai_enabled' => true,
             'ai_provider' => 'gemini',
             'ai_model' => 'gemini-3.5-flash-lite',
             'ai_api_key' => 'AQ.TestKey123',
         ]);
 
+        // 1. Switch to Mode Chatbot Biasa directly via WhatsApp
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => '/mode chat',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'command']);
+
+        $this->assertSame('chat', $user->whatsappSetting->fresh()->ai_mode);
+
+        // 2. Gemini calls get_wallets (read-only) & replies, with ZERO wa_logs written & ZERO rule-parser interception
         Http::fake([
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestKey123' => Http::response([
-                'candidates' => [[
-                    'content' => [
-                        'parts' => [[
-                            'text' => json_encode([
-                                'intent' => 'reply',
-                                'reply' => 'Laba bersih konter dan saldo Cash Rp 1.150.000 masih aman untuk modal pulsa 20rb!',
-                            ]),
-                        ]],
-                    ],
-                ]],
-            ], 200),
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestKey123' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'functionCall' => [
+                                    'name' => 'get_wallets',
+                                    'args' => ['include_archived' => false],
+                                ],
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'text' => 'Saldo Cash kamu saat ini Rp 1.150.000, aman buat beli bakso 15rb juga!',
+                            ]],
+                        ],
+                    ]],
+                ], 200),
         ]);
 
         $txCountBefore = Transaction::count();
+        $waLogCountBefore = WaLog::count();
 
-        // Question containing numbers ("20rb") must NOT be misparsed as a transaction!
         $res = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
             ->postJson('/api/wa/webhook', [
                 'sender_number' => '6281234567890',
-                'message' => 'apakah saldo cash cukup untuk modal pulsa 20rb hari ini?',
+                'message' => 'saldo cash berapa dan cukup gak buat bakso 15rb',
             ])
             ->assertStatus(200)
             ->assertJson(['ok' => true, 'status' => 'chat']);
 
         $this->assertStringContainsString('1.150.000', (string) $res->json('reply'));
         $this->assertSame($txCountBefore, Transaction::count());
+        $this->assertSame($waLogCountBefore, WaLog::count());
         $cash->refresh();
         $this->assertSame($startCash, $cash->balance);
+
+        // 3. Turn off both AI modes via /mode off
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => '/mode off',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'command']);
+
+        $this->assertSame('off', $user->whatsappSetting->fresh()->ai_mode);
+        $this->assertFalse($user->whatsappSetting->fresh()->ai_enabled);
+
+        // 4. Direct safety check: AiDatabaseToolsService strictly blocks write tools when allowWrites=false
+        $toolsService = app(\App\Services\AiDatabaseToolsService::class);
+        $blocked = $toolsService->execute($user, 'create_transaction', [
+            'scope' => 'pribadi',
+            'type' => 'expense',
+            'title' => 'Blocked',
+            'amount' => 1000,
+            'wallet_name' => 'Cash / Laci Konter',
+        ], allowWrites: false);
+        $this->assertFalse($blocked['ok']);
+        $this->assertSame($txCountBefore, Transaction::count());
     }
 
     public function test_cross_wallet_konter_sale_deducts_source_and_credits_cash_with_profit(): void

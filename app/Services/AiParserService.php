@@ -2,10 +2,11 @@
 
 namespace App\Services;
 
-use App\Models\Transaction;
 use App\Models\User;
 use App\Models\WhatsappSetting;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Cache\Repository;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
@@ -13,30 +14,43 @@ class AiParserService
 {
     private ?string $lastError = null;
 
+    public function __construct(
+        private readonly AiDatabaseToolsService $tools,
+    ) {}
+
     public function getLastError(): ?string
     {
         return $this->lastError;
     }
 
+    public function clearMemory(User $user): void
+    {
+        $store = $this->memoryStore();
+        $store->forget($this->memoryKey($user->id, 'finance'));
+        $store->forget($this->memoryKey($user->id, 'chat'));
+    }
+
     /**
-     * Classify and process natural Indonesian messages or receipt images via Gemini / Groq.
-     * Returns either:
-     *  - ['intent' => 'transaction', 'payload' => [...]]
-     *  - ['intent' => 'reply', 'reply' => '...']
+     * Run multi-turn tool-enabled AI assistant in either:
+     *  - 'finance': full Read + Write database tools
+     *  - 'chat': general Gemini chatbot with Read-Only database tools (zero DB logging)
      *
-     * @return array<string, mixed>|null
+     * @return array{reply: string, transaction_id: ?int, used_tools: list<string>}|null
      */
-    public function parse(
+    public function runAssistant(
         User $user,
         WhatsappSetting $setting,
+        string $mode,
         string $text,
         ?string $imageBase64 = null,
-        string $mimeType = 'image/jpeg'
+        string $mimeType = 'image/jpeg',
+        bool $rememberMemory = true
     ): ?array {
         $this->lastError = null;
+        $this->tools->resetTurnTracking();
 
-        if (! $setting->ai_enabled) {
-            $this->lastError = 'AI belum diaktifkan.';
+        if ($mode === 'off') {
+            $this->lastError = 'Mode AI sedang dinonaktifkan.';
 
             return null;
         }
@@ -47,317 +61,367 @@ class AiParserService
             return null;
         }
 
-        $wallets = $user->wallets()->where('is_active', true)->get();
-        if ($wallets->isEmpty()) {
-            $this->lastError = 'Belum ada dompet aktif di database.';
+        $allowWrites = ($mode === 'finance');
+        $instruction = $this->buildSystemInstruction($user, $mode);
+        $declarations = $this->tools->getDeclarations($allowWrites);
+        $history = $rememberMemory ? $this->loadHistory($user->id, $mode) : [];
 
-            return null;
-        }
+        $usedTools = [];
+        $replyText = null;
 
-        $walletsPrompt = $wallets
-            ->map(fn ($w) => "- id={$w->id}, name=\"{$w->name}\", saldo=Rp ".number_format($w->balance, 0, ',', '.').', aliases='.implode(',', $w->aliases ?? []).', server='.($w->is_server_balance ? 'yes' : 'no'))
-            ->implode("\n");
-
-        $categoriesPrompt = $user->categories()
-            ->get()
-            ->map(fn ($c) => "- id={$c->id}, name=\"{$c->name}\", scope={$c->scope}, type={$c->type}")
-            ->implode("\n");
-
-        $financeContextPrompt = $this->buildFinanceContextSummary($user);
-        $defaultWalletId = ($wallets->firstWhere('type', 'cash') ?? $wallets->first())->id;
-
-        $systemInstruction = <<<PROMPT
-Kamu adalah *FinBot AI*, asisten keuangan pribadi, pembukuan konter pulsa, sekaligus asisten chatbot serbaguna milik {$user->name} di WhatsApp.
-
-Analisis pesan user (dan foto struk jika ada), lalu kembalikan HANYA JSON valid (tanpa markdown codefence):
-
-1. Jika pesan adalah CATATAN TRANSAKSI BARU yang benar-benar terjadi (atau foto struk belanja/pembayaran):
-{
-  "intent": "transaction",
-  "scope": "pribadi" | "konter",
-  "type": "sale" | "expense" | "income" | "transfer",
-  "title": "ringkasan transaksi singkat max 60 karakter",
-  "amount": integer rupiah positif (harga jual untuk sale, nominal utama untuk lainnya),
-  "cost_amount": integer rupiah >= 0 (khusus type "sale" konter jika ada modal server; selain itu 0),
-  "wallet_id": integer dari daftar dompet di bawah,
-  "target_wallet_id": integer atau null (wajib untuk "transfer"; opsional dompet server untuk "sale"),
-  "category_id": integer atau null dari daftar kategori di bawah
-}
-Catatan pembeda ruang & saldo:
-- Bayar listrik rumah/makan/belanja pribadi => scope "pribadi", type "expense".
-- Penjualan pulsa/token dari server => scope "konter", type "sale", wallet_id = dompet penerima bayar, target_wallet_id = dompet server modal.
-- Jual saldo e-wallet/bank ke pelanggan atau tarik tunai (misal "jual dana 15k masuk ke cash untung 3k" atau "pelanggan isi dana 15rb bayar tunai 18rb") => scope "konter", type "sale", wallet_id = dompet PENERIMA uang (misal Cash), target_wallet_id = dompet ASAL MODAL yang berkurang (misal DANA), amount = 18000 (total diterima), cost_amount = 15000 (modal keluar).
-
-2. Jika pesan adalah PERTANYAAN TENTANG LAPORAN/DATA KEUANGAN atau OBROLAN/PERTANYAAN UMUM (seperti bertanya ke Gemini):
-{
-  "intent": "reply",
-  "reply": "jawaban bahasa Indonesia yang ramah, ringkas, akurat sesuai DATA KEUANGAN USER di bawah (jika bertanya soal keuangan), atau jawab layaknya asisten Gemini yang membantu (jika pertanyaan umum). Gunakan format WhatsApp (*tebal*, baris rapi, hindari heading ###)."
-}
-
-Daftar Dompet Aktif:
-{$walletsPrompt}
-
-Daftar Kategori:
-{$categoriesPrompt}
-
-{$financeContextPrompt}
-PROMPT;
-
-        $decoded = null;
         if ($setting->ai_provider === 'gemini') {
-            $decoded = $this->callGemini($setting, $systemInstruction, $text, $imageBase64, $mimeType);
+            $replyText = $this->runGeminiLoop(
+                user: $user,
+                setting: $setting,
+                instruction: $instruction,
+                declarations: $declarations,
+                history: $history,
+                text: $text,
+                imageBase64: $imageBase64,
+                mimeType: $mimeType,
+                allowWrites: $allowWrites,
+                usedTools: $usedTools,
+            );
         } elseif ($setting->ai_provider === 'groq') {
             if ($imageBase64 !== null) {
-                $this->lastError = 'Groq tidak mendukung foto struk; pilih provider Google Gemini.';
+                $this->lastError = 'Groq tidak mendukung gambar/foto struk; pilih Google Gemini.';
 
                 return null;
             }
-            $decoded = $this->callGroq($setting, $systemInstruction, $text);
+            $replyText = $this->runGroqLoop(
+                user: $user,
+                setting: $setting,
+                instruction: $instruction,
+                declarations: $declarations,
+                history: $history,
+                text: $text,
+                allowWrites: $allowWrites,
+                usedTools: $usedTools,
+            );
         }
 
-        if ($decoded === null) {
+        if ($replyText === null || trim($replyText) === '') {
             return null;
         }
 
-        $intent = (string) ($decoded['intent'] ?? '');
-
-        if ($intent === 'reply' || (! empty($decoded['reply']) && empty($decoded['amount']))) {
-            $replyText = trim((string) ($decoded['reply'] ?? ''));
-            if ($replyText === '') {
-                $this->lastError = 'AI tidak mengembalikan isi jawaban.';
-
-                return null;
-            }
-
-            return [
-                'intent' => 'reply',
-                'reply' => $replyText,
-            ];
-        }
-
-        if (empty($decoded['amount']) || (int) $decoded['amount'] <= 0) {
-            $this->lastError = 'AI tidak menemukan nominal transaksi maupun balasan chat.';
-
-            return null;
-        }
-
-        // Normalize transaction payload safely
-        $scope = in_array($decoded['scope'] ?? '', ['pribadi', 'konter'], true) ? $decoded['scope'] : 'pribadi';
-        $type = in_array($decoded['type'] ?? '', ['sale', 'expense', 'income', 'transfer'], true) ? $decoded['type'] : 'expense';
-        $walletId = (int) ($decoded['wallet_id'] ?? 0);
-        if (! $wallets->contains('id', $walletId)) {
-            $walletId = $defaultWalletId;
-        }
-
-        $targetWalletId = ! empty($decoded['target_wallet_id']) ? (int) $decoded['target_wallet_id'] : null;
-        if ($targetWalletId && ! $wallets->contains('id', $targetWalletId)) {
-            $targetWalletId = null;
-        }
-
-        $categoryId = ! empty($decoded['category_id']) ? (int) $decoded['category_id'] : null;
-        if ($categoryId && ! $user->categories()->whereKey($categoryId)->exists()) {
-            $categoryId = null;
+        if ($rememberMemory) {
+            $userLabel = $text !== '' ? $text : '[Mengirim Foto]';
+            $this->appendHistory($user->id, $mode, $userLabel, trim($replyText));
         }
 
         return [
-            'intent' => 'transaction',
-            'payload' => [
-                'scope' => $scope,
-                'type' => $type,
-                'title' => mb_substr(trim((string) ($decoded['title'] ?? 'Transaksi WA AI')), 0, 120),
-                'amount' => (int) $decoded['amount'],
-                'cost_amount' => $type === 'sale' ? max(0, (int) ($decoded['cost_amount'] ?? 0)) : 0,
-                'wallet_id' => $walletId,
-                'target_wallet_id' => $targetWalletId,
-                'category_id' => $categoryId,
-            ],
+            'reply' => trim($replyText),
+            'transaction_id' => $this->tools->getLastTouchedTransactionId(),
+            'used_tools' => array_values(array_unique($usedTools)),
         ];
     }
 
-    private function buildFinanceContextSummary(User $user): string
+    private function buildSystemInstruction(User $user, string $mode): string
     {
-        $now = CarbonImmutable::now();
-        $todayStart = $now->startOfDay();
-        $monthStart = $now->startOfMonth();
+        $nowStr = CarbonImmutable::now()->format('Y-m-d H:i').' WIB';
 
-        $monthTx = $user->transactions()
-            ->with(['category', 'wallet'])
-            ->where('transacted_at', '>=', $monthStart)
-            ->latest('transacted_at')
-            ->get();
+        if ($mode === 'chat') {
+            return <<<PROMPT
+Kamu adalah asisten AI cerdas seperti Gemini di WhatsApp milik {$user->name}. Waktu sekarang: {$nowStr}.
+- Jawab pertanyaan apa pun secara bebas, ramah, ringkas, dan jelas (pengetahuan umum, teknologi, bisnis konter pulsa, hitungan, penulisan, dll.).
+- Kamu juga memiliki akses BACA (Read-Only) ke database aplikasi web *FinBot Ledger* lewat tool (`get_wallets`, `query_transactions`, `get_financial_summary`, `get_categories_and_budgets`).
+- Jika user bertanya tentang dompet, saldo, pemasukan, pengeluaran, laba konter, anggaran, atau riwayat transaksi di website ini, WAJIB panggil tool baca terlebih dahulu supaya datanya akurat dan nyata (jangan mengarang angka!).
+- Mode ini TIDAK bisa mengubah/menambah/menghapus database. Jika user memintamu mencatat atau mengubah transaksi di mode ini, beri tahu dengan ramah agar mengganti ke Mode Manajemen Keuangan lewat `/mode keuangan` atau menu `/whatsapp` di web.
+- Gunakan format WhatsApp (*tebal*, poin bullet `-` atau `•`, hindari heading markdown `###`).
+PROMPT;
+        }
 
-        $todayTx = $monthTx->filter(fn (Transaction $t) => $t->transacted_at->greaterThanOrEqualTo($todayStart));
+        return <<<PROMPT
+Kamu adalah *FinBot AI — Mode Manajemen Keuangan*, asisten akuntansi pribadi dan konter pulsa milik {$user->name}. Waktu sekarang: {$nowStr}.
+Kamu memiliki akses BACA dan UBAH penuh ke data keuangan user di website *FinBot Ledger* melalui tool yang tersedia (`get_wallets`, `query_transactions`, `get_financial_summary`, `get_categories_and_budgets`, `create_transaction`, `update_transaction`, `delete_transaction`, `adjust_wallet_balance`, `manage_wallet`, `manage_category_or_budget`).
 
-        $todayOmzet = (int) $todayTx->where('scope', 'konter')->whereIn('type', ['sale', 'income'])->sum('amount');
-        $todayProfit = (int) $todayTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->profitAmount())
-            + (int) $todayTx->where('scope', 'konter')->where('type', 'income')->sum('amount')
-            - (int) $todayTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
-        $todayPribadi = (int) $todayTx->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
-
-        $monthOmzet = (int) $monthTx->where('scope', 'konter')->whereIn('type', ['sale', 'income'])->sum('amount');
-        $monthProfit = (int) $monthTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->profitAmount())
-            + (int) $monthTx->where('scope', 'konter')->where('type', 'income')->sum('amount')
-            - (int) $monthTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
-        $monthPribadi = (int) $monthTx->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
-
-        $topExpenses = $monthTx->where('type', 'expense')
-            ->groupBy(fn (Transaction $t) => $t->category?->name ?? 'Lainnya')
-            ->map(fn ($items) => (int) $items->sum('amount'))
-            ->sortDesc()
-            ->take(5)
-            ->map(fn ($amt, $cat) => "- {$cat}: Rp ".number_format($amt, 0, ',', '.'))
-            ->implode("\n");
-
-        $budgetsText = $user->budgets()
-            ->with('category')
-            ->where('month', $now->format('Y-m'))
-            ->get()
-            ->map(function ($b) use ($monthTx) {
-                $spent = (int) $monthTx->where('type', 'expense')->where('category_id', $b->category_id)->sum('amount');
-                $name = $b->category?->name ?? '-';
-
-                return "- {$name}: terpakai Rp ".number_format($spent, 0, ',', '.').' / batas Rp '.number_format($b->limit_amount, 0, ',', '.');
-            })
-            ->implode("\n");
-
-        $recentText = $monthTx->take(10)
-            ->map(fn (Transaction $t) => '- ['.$t->transacted_at->format('d/m H:i')."] ({$t->scope}/{$t->type}) {$t->title}: Rp ".number_format($t->amount, 0, ',', '.').($t->type === 'sale' ? ' modal '.number_format($t->cost_amount, 0, ',', '.') : '').' ['.($t->wallet?->name ?? '-').']')
-            ->implode("\n");
-
-        return <<<CTX
-DATA KEUANGAN USER SAAT INI ({$now->format('d M Y H:i')} WIB):
-Hari ini: Omzet Konter Rp {$this->fmt($todayOmzet)} | Laba Bersih Konter Rp {$this->fmt($todayProfit)} | Pengeluaran Pribadi Rp {$this->fmt($todayPribadi)}
-Bulan {$now->translatedFormat('F Y')}: Omzet Konter Rp {$this->fmt($monthOmzet)} | Laba Bersih Konter Rp {$this->fmt($monthProfit)} | Pengeluaran Pribadi Rp {$this->fmt($monthPribadi)}
-
-Pengeluaran Terbesar Bulan Ini:
-{$topExpenses}
-
-Status Anggaran Bulan Ini:
-{$budgetsText}
-
-10 Transaksi Terakhir:
-{$recentText}
-CTX;
-    }
-
-    private function fmt(int $amount): string
-    {
-        return number_format($amount, 0, ',', '.');
+Aturan penting:
+1. Sebelum menjawab laporan, menganalisis keuangan, atau mengedit/menghapus transaksi, SELALU panggil tool baca terlebih dahulu agar ID, nama dompet, saldo, dan angka 100% akurat.
+2. Untuk mencatat penjualan konter (`type="sale"`):
+   - `wallet_id` (atau `wallet_name`) adalah dompet PENERIMA uang dari pembeli (misal `Cash`).
+   - `target_wallet_name` adalah dompet ASAL MODAL yang berkurang (misal `Order Kuota` untuk pulsa/kuota, atau `DANA` saat menjual saldo DANA ke Cash).
+   - `amount` adalah total harga jual yang diterima, dan `cost_amount` adalah harga modalnya.
+3. Untuk foto struk belanja/pembayaran: baca nominal total, keterangan toko/layanan, lalu catat dengan `create_transaction` jika sudah jelas (atau tanyakan dompet jika meragukan).
+4. Untuk permintaan berisiko tinggi (menghapus banyak transaksi sekaligus atau mengarsipkan dompet), minta konfirmasi user terlebih dahulu sebelum memanggil tool hapus/arsip.
+5. Gunakan format WhatsApp yang rapi (*tebal*, bullet `•`, angka `Rp x.xxx`, hindari heading `###`).
+PROMPT;
     }
 
     /**
-     * @return array<string, mixed>|null
+     * @param  list<array<string, mixed>>  $declarations
+     * @param  list<array{role: string, text: string}>  $history
+     * @param  list<string>  $usedTools
      */
-    private function callGemini(
+    private function runGeminiLoop(
+        User $user,
         WhatsappSetting $setting,
         string $instruction,
+        array $declarations,
+        array $history,
         string $text,
         ?string $imageBase64,
-        string $mimeType
-    ): ?array {
+        string $mimeType,
+        bool $allowWrites,
+        array &$usedTools
+    ): ?string {
         $model = $setting->ai_model ?: 'gemini-3.5-flash-lite';
         $apiKey = trim((string) $setting->ai_api_key);
         $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key=".urlencode($apiKey);
 
-        $parts = [
-            ['text' => $instruction."\n\nPesan user: ".($text !== '' ? $text : 'Baca foto struk ini')],
-        ];
+        $contents = [];
+        foreach ($history as $turn) {
+            $contents[] = [
+                'role' => $turn['role'] === 'model' ? 'model' : 'user',
+                'parts' => [['text' => $turn['text']]],
+            ];
+        }
 
+        $userParts = [['text' => $text !== '' ? $text : 'Tolong baca foto ini.']];
         if ($imageBase64 !== null && $imageBase64 !== '') {
-            $parts[] = [
+            $userParts[] = [
                 'inline_data' => [
                     'mime_type' => $mimeType,
                     'data' => $imageBase64,
                 ],
             ];
         }
+        $contents[] = ['role' => 'user', 'parts' => $userParts];
 
-        try {
-            $response = Http::timeout(25)->post($endpoint, [
-                'contents' => [['parts' => $parts]],
-                'generationConfig' => [
-                    'responseMimeType' => 'application/json',
-                    'temperature' => 0.3,
-                ],
-            ]);
-        } catch (Throwable $e) {
-            $this->lastError = 'Gagal terhubung ke API Gemini: '.$e->getMessage();
-
-            return null;
-        }
-
-        if (! $response->successful()) {
-            $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
-            $this->lastError = "Gemini HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 160);
-
-            return null;
-        }
-
-        $rawText = (string) data_get($response->json(), 'candidates.0.content.parts.0.text', '');
-
-        return $this->decodeJsonPayload($rawText);
-    }
-
-    /**
-     * @return array<string, mixed>|null
-     */
-    private function callGroq(WhatsappSetting $setting, string $instruction, string $text): ?array
-    {
-        $model = $setting->ai_model ?: 'llama-3.3-70b-versatile';
-
-        try {
-            $response = Http::timeout(20)
-                ->withToken(trim((string) $setting->ai_api_key))
-                ->post('https://api.groq.com/openai/v1/chat/completions', [
-                    'model' => $model,
-                    'temperature' => 0.3,
-                    'response_format' => ['type' => 'json_object'],
-                    'messages' => [
-                        ['role' => 'system', 'content' => $instruction],
-                        ['role' => 'user', 'content' => $text],
+        for ($round = 0; $round < 6; $round++) {
+            try {
+                $response = Http::timeout(25)->post($endpoint, [
+                    'system_instruction' => [
+                        'parts' => [['text' => $instruction]],
+                    ],
+                    'contents' => $contents,
+                    'tools' => [
+                        ['functionDeclarations' => $declarations],
+                    ],
+                    'generationConfig' => [
+                        'temperature' => $allowWrites ? 0.15 : 0.6,
                     ],
                 ]);
-        } catch (Throwable $e) {
-            $this->lastError = 'Gagal terhubung ke API Groq: '.$e->getMessage();
+            } catch (Throwable $e) {
+                $this->lastError = 'Gagal terhubung ke API Gemini: '.$e->getMessage();
 
-            return null;
+                return null;
+            }
+
+            if (! $response->successful()) {
+                $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
+                $this->lastError = "Gemini HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 180);
+
+                return null;
+            }
+
+            $parts = data_get($response->json(), 'candidates.0.content.parts', []);
+            if (! is_array($parts) || $parts === []) {
+                $this->lastError = 'Gemini tidak mengembalikan respons.';
+
+                return null;
+            }
+
+            $functionCalls = array_values(array_filter($parts, fn ($p) => isset($p['functionCall'])));
+
+            if ($functionCalls !== []) {
+                // Append model turn containing functionCall(s)
+                $contents[] = [
+                    'role' => 'model',
+                    'parts' => $parts,
+                ];
+
+                $responseParts = [];
+                foreach ($functionCalls as $callPart) {
+                    $fnName = (string) ($callPart['functionCall']['name'] ?? '');
+                    $fnArgs = is_array($callPart['functionCall']['args'] ?? null)
+                        ? $callPart['functionCall']['args']
+                        : [];
+
+                    $usedTools[] = $fnName;
+                    $toolResult = $this->tools->execute($user, $fnName, $fnArgs, $allowWrites, $text);
+
+                    $responseParts[] = [
+                        'functionResponse' => [
+                            'name' => $fnName,
+                            'response' => ['result' => $toolResult],
+                        ],
+                    ];
+                }
+
+                $contents[] = [
+                    'role' => 'user',
+                    'parts' => $responseParts,
+                ];
+
+                continue;
+            }
+
+            $textChunks = [];
+            foreach ($parts as $part) {
+                if (isset($part['text']) && trim((string) $part['text']) !== '') {
+                    $textChunks[] = (string) $part['text'];
+                }
+            }
+
+            if ($textChunks !== []) {
+                return implode("\n", $textChunks);
+            }
         }
 
-        if (! $response->successful()) {
-            $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
-            $this->lastError = "Groq HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 160);
+        $this->lastError = 'Asisten AI melebihi batas langkah pemanggilan tool.';
 
-            return null;
-        }
-
-        $rawText = (string) data_get($response->json(), 'choices.0.message.content', '');
-
-        return $this->decodeJsonPayload($rawText);
+        return null;
     }
 
     /**
-     * @return array<string, mixed>|null
+     * @param  list<array<string, mixed>>  $declarations
+     * @param  list<array{role: string, text: string}>  $history
+     * @param  list<string>  $usedTools
      */
-    private function decodeJsonPayload(string $raw): ?array
+    private function runGroqLoop(
+        User $user,
+        WhatsappSetting $setting,
+        string $instruction,
+        array $declarations,
+        array $history,
+        string $text,
+        bool $allowWrites,
+        array &$usedTools
+    ): ?string {
+        $model = $setting->ai_model ?: 'llama-3.3-70b-versatile';
+        $openAiTools = array_map(fn ($d) => [
+            'type' => 'function',
+            'function' => [
+                'name' => $d['name'],
+                'description' => $d['description'],
+                'parameters' => $this->lowercaseSchemaTypes($d['parameters']),
+            ],
+        ], $declarations);
+
+        $messages = [['role' => 'system', 'content' => $instruction]];
+        foreach ($history as $turn) {
+            $messages[] = [
+                'role' => $turn['role'] === 'model' ? 'assistant' : 'user',
+                'content' => $turn['text'],
+            ];
+        }
+        $messages[] = ['role' => 'user', 'content' => $text];
+
+        for ($round = 0; $round < 6; $round++) {
+            try {
+                $response = Http::timeout(25)
+                    ->withToken(trim((string) $setting->ai_api_key))
+                    ->post('https://api.groq.com/openai/v1/chat/completions', [
+                        'model' => $model,
+                        'temperature' => $allowWrites ? 0.15 : 0.6,
+                        'tools' => $openAiTools,
+                        'tool_choice' => 'auto',
+                        'messages' => $messages,
+                    ]);
+            } catch (Throwable $e) {
+                $this->lastError = 'Gagal terhubung ke API Groq: '.$e->getMessage();
+
+                return null;
+            }
+
+            if (! $response->successful()) {
+                $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
+                $this->lastError = "Groq HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 180);
+
+                return null;
+            }
+
+            $msg = data_get($response->json(), 'choices.0.message', []);
+            $toolCalls = $msg['tool_calls'] ?? [];
+
+            if (is_array($toolCalls) && $toolCalls !== []) {
+                $messages[] = $msg;
+
+                foreach ($toolCalls as $tc) {
+                    $fnName = (string) data_get($tc, 'function.name', '');
+                    $rawArgs = (string) data_get($tc, 'function.arguments', '{}');
+                    $fnArgs = json_decode($rawArgs, true);
+                    if (! is_array($fnArgs)) {
+                        $fnArgs = [];
+                    }
+
+                    $usedTools[] = $fnName;
+                    $toolResult = $this->tools->execute($user, $fnName, $fnArgs, $allowWrites, $text);
+
+                    $messages[] = [
+                        'role' => 'tool',
+                        'tool_call_id' => (string) ($tc['id'] ?? $fnName),
+                        'content' => json_encode($toolResult, JSON_UNESCAPED_UNICODE),
+                    ];
+                }
+
+                continue;
+            }
+
+            $content = (string) ($msg['content'] ?? '');
+            if (trim($content) !== '') {
+                return $content;
+            }
+        }
+
+        $this->lastError = 'Asisten AI melebihi batas langkah pemanggilan tool.';
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private function lowercaseSchemaTypes(array $schema): array
     {
-        $cleaned = trim($raw);
-        $cleaned = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', $cleaned) ?? $cleaned;
-        $decoded = json_decode(trim($cleaned), true);
-
-        if (! is_array($decoded)) {
-            $this->lastError = 'Respons AI bukan JSON valid.';
-
-            return null;
+        if (isset($schema['type']) && is_string($schema['type'])) {
+            $schema['type'] = strtolower($schema['type']);
+        }
+        if (isset($schema['properties']) && is_array($schema['properties'])) {
+            foreach ($schema['properties'] as $k => $prop) {
+                if (is_array($prop)) {
+                    $schema['properties'][$k] = $this->lowercaseSchemaTypes($prop);
+                }
+            }
+        }
+        if (isset($schema['items']) && is_array($schema['items'])) {
+            $schema['items'] = $this->lowercaseSchemaTypes($schema['items']);
         }
 
-        if (isset($decoded[0]) && is_array($decoded[0])) {
-            $decoded = $decoded[0];
+        return $schema;
+    }
+
+    private function memoryStore(): Repository
+    {
+        return app()->runningUnitTests() ? Cache::store('array') : Cache::store('file');
+    }
+
+    private function memoryKey(int $userId, string $mode): string
+    {
+        return "finbot_ai_history_{$userId}_{$mode}";
+    }
+
+    /**
+     * @return list<array{role: string, text: string}>
+     */
+    private function loadHistory(int $userId, string $mode): array
+    {
+        $raw = $this->memoryStore()->get($this->memoryKey($userId, $mode), []);
+
+        return is_array($raw) ? $raw : [];
+    }
+
+    private function appendHistory(int $userId, string $mode, string $userText, string $modelText): void
+    {
+        $history = $this->loadHistory($userId, $mode);
+        $history[] = ['role' => 'user', 'text' => mb_substr($userText, 0, 800)];
+        $history[] = ['role' => 'model', 'text' => mb_substr($modelText, 0, 1200)];
+
+        if (count($history) > 12) {
+            $history = array_slice($history, -12);
         }
 
-        if (isset($decoded['error'])) {
-            return null;
-        }
-
-        return $decoded;
+        $this->memoryStore()->put($this->memoryKey($userId, $mode), $history, now()->addMinutes(20));
     }
 }

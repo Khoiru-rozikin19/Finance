@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\AiParserService;
 use App\Services\WhatsappBotService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -87,7 +88,7 @@ class WhatsappController extends Controller
         }
     }
 
-    public function updateSettings(Request $request): RedirectResponse
+    public function updateSettings(Request $request, AiParserService $aiParser): RedirectResponse
     {
         $user = $request->user();
         $setting = $user->whatsappSetting()->firstOrCreate(['user_id' => $user->id]);
@@ -98,6 +99,7 @@ class WhatsappController extends Controller
                 'nullable',
                 Rule::exists('wallets', 'id')->where('user_id', $user->id),
             ],
+            'ai_mode' => ['required', Rule::in(['off', 'finance', 'chat'])],
             'ai_provider' => ['required', Rule::in(['none', 'gemini', 'groq'])],
             'ai_model' => ['nullable', 'string', 'max:80'],
             'ai_api_key' => ['nullable', 'string', 'max:300'],
@@ -111,26 +113,32 @@ class WhatsappController extends Controller
             ->values()
             ->all();
 
+        $aiMode = $validated['ai_provider'] === 'none' ? 'off' : $validated['ai_mode'];
+
         $updates = [
             'allowed_numbers' => $allowed,
             'default_server_wallet_id' => $validated['default_server_wallet_id'] ?: null,
             'ai_provider' => $validated['ai_provider'],
             'ai_model' => trim((string) ($validated['ai_model'] ?? '')) ?: null,
-            'ai_enabled' => $validated['ai_provider'] !== 'none' && $request->boolean('ai_enabled'),
+            'ai_mode' => $aiMode,
+            'ai_enabled' => $aiMode !== 'off',
             'gateway_url' => rtrim($validated['gateway_url'], '/'),
         ];
 
         if ($request->boolean('clear_api_key')) {
             $updates['ai_api_key'] = null;
+            $updates['ai_mode'] = 'off';
+            $updates['ai_enabled'] = false;
         } elseif (! empty(trim((string) ($validated['ai_api_key'] ?? '')))) {
             $updates['ai_api_key'] = trim((string) $validated['ai_api_key']);
         }
 
         $setting->update($updates);
+        $aiParser->clearMemory($user);
 
         return redirect()
             ->route('whatsapp.index')
-            ->with('status_wa', 'Pengaturan Bot WhatsApp & AI berhasil disimpan.');
+            ->with('status_wa', 'Pengaturan Bot WhatsApp & Mode AI berhasil disimpan.');
     }
 
     public function testSimulator(Request $request, WhatsappBotService $bot): RedirectResponse

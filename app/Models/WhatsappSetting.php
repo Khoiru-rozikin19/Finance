@@ -14,6 +14,7 @@ class WhatsappSetting extends Model
         'ai_model',
         'ai_api_key',
         'ai_enabled',
+        'ai_mode',
         'connection_status',
         'gateway_url',
         'webhook_secret',
@@ -44,5 +45,15 @@ class WhatsappSetting extends Model
     public function defaultServerWallet(): BelongsTo
     {
         return $this->belongsTo(Wallet::class, 'default_server_wallet_id');
+    }
+
+    public function effectiveAiMode(): string
+    {
+        $mode = (string) ($this->ai_mode ?? '');
+        if (in_array($mode, ['off', 'finance', 'chat'], true)) {
+            return $mode;
+        }
+
+        return $this->ai_enabled ? 'finance' : 'off';
     }
 }
