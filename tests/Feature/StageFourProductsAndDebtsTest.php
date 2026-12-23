@@ -574,4 +574,73 @@ TXT;
             $this->assertSame(100000, $w->balance);
         }
     }
+
+    public function test_bulk_delete_products_by_category_and_all_while_preserving_transactions(): void
+    {
+        ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+
+        $pAxis = Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'A5',
+            'category_group' => 'Axis',
+            'name' => 'Axis 5.000',
+            'cost_price' => 5859,
+        ]);
+        $pTselCustom = Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'S15',
+            'custom_code' => 'T15',
+            'category_group' => 'Telkomsel',
+            'name' => 'Telkomsel 15.000',
+            'cost_price' => 14875,
+            'sell_price' => 17000,
+        ]);
+        Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'S25',
+            'category_group' => 'Telkomsel',
+            'name' => 'Telkomsel 25.000',
+            'cost_price' => 24800,
+        ]);
+
+        // Record a transaction linked to S15
+        $tx = app(\App\Services\LedgerService::class)->recordTransaction($user, [
+            'scope' => 'konter',
+            'type' => 'sale',
+            'product_id' => $pTselCustom->id,
+            'title' => 'T15 · Telkomsel 15.000',
+            'amount' => 17000,
+            'cost_amount' => 14875,
+            'wallet_id' => $cash->id,
+            'target_wallet_id' => $server->id,
+        ]);
+
+        // 1. Delete only Axis category
+        $this->actingAs($user)
+            ->delete(route('products.bulkDestroy'), ['target_category' => 'Axis'])
+            ->assertRedirect(route('products.index'));
+
+        $this->assertDatabaseMissing('products', ['id' => $pAxis->id]);
+        $this->assertSame(2, Product::where('user_id', $user->id)->count());
+
+        // 2. Delete Telkomsel with preserve_custom=1 -> keeps T15, deletes S25
+        $this->actingAs($user)
+            ->delete(route('products.bulkDestroy'), [
+                'target_category' => 'Telkomsel',
+                'preserve_custom' => '1',
+            ])
+            ->assertRedirect(route('products.index'));
+
+        $this->assertSame(1, Product::where('user_id', $user->id)->count());
+        $this->assertDatabaseHas('products', ['id' => $pTselCustom->id]);
+
+        // 3. Delete __ALL__ without preserve_custom -> deletes everything, transaction stays safe!
+        $this->actingAs($user)
+            ->delete(route('products.bulkDestroy'), ['target_category' => '__ALL__'])
+            ->assertRedirect(route('products.index'));
+
+        $this->assertSame(0, Product::where('user_id', $user->id)->count());
+        $this->assertDatabaseHas('transactions', ['id' => $tx->id, 'amount' => 17000, 'cost_amount' => 14875]);
+        $this->assertNull($tx->fresh()->product_id);
+    }
 }

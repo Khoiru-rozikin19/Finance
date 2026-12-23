@@ -247,6 +247,34 @@ class ProductController extends Controller
             ->with('status_product', "Harga jual untuk {$updated} produk ({$scopeLabel}) berhasil diatur (+Rp ".number_format($markup, 0, ',', '.').').');
     }
 
+    public function bulkDestroy(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'target_category' => ['required', 'string', 'max:120'],
+            'preserve_custom' => ['nullable', 'boolean'],
+        ]);
+
+        $query = Product::where('user_id', $request->user()->id);
+        $target = $validated['target_category'];
+
+        if ($target !== '__ALL__') {
+            $query->where('category_group', $target);
+        }
+
+        if ($request->boolean('preserve_custom')) {
+            $query->where(function (Builder $q): void {
+                $q->whereNull('custom_code')->orWhere('custom_code', '');
+            })->whereNull('sell_price');
+        }
+
+        $deleted = $query->delete();
+        $scopeLabel = $target === '__ALL__' ? 'semua kategori' : "kategori \"{$target}\"";
+
+        return redirect()
+            ->route('products.index')
+            ->with('status_product', "Berhasil menghapus {$deleted} produk ({$scopeLabel}). Riwayat transaksi lama tetap aman.");
+    }
+
     public function importPdf(Request $request, ProductImportService $importer): RedirectResponse
     {
         $request->validate([

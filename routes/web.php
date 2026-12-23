@@ -42,6 +42,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/products', [ProductController::class, 'store'])->name('products.store');
     Route::post('/products/import-pdf', [ProductController::class, 'importPdf'])->name('products.importPdf');
     Route::post('/products/bulk-markup', [ProductController::class, 'bulkMarkup'])->name('products.bulkMarkup');
+    Route::delete('/products/bulk', [ProductController::class, 'bulkDestroy'])->name('products.bulkDestroy');
     Route::put('/products/{product}', [ProductController::class, 'update'])->name('products.update');
     Route::delete('/products/{product}', [ProductController::class, 'destroy'])->name('products.destroy');
 

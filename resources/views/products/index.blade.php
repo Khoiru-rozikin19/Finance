@@ -18,6 +18,11 @@
             <button type="button" command="show-modal" commandfor="product-bulk-dialog" class="m3-btn-tonal">
                 ⚡ Atur Margin Massal
             </button>
+            @if ($stats['total'] > 0)
+                <button type="button" command="show-modal" commandfor="product-bulk-delete-dialog" class="m3-chip min-h-10 px-4 text-xs text-rose-700 dark:text-rose-400 border-rose-500/30">
+                    🗑️ Hapus Massal
+                </button>
+            @endif
             <button type="button" command="show-modal" commandfor="product-create-dialog" class="m3-btn-primary">
                 + Tambah Produk
             </button>
@@ -398,6 +403,46 @@
                 <div class="flex justify-end gap-2 pt-2">
                     <button type="button" data-close-dialog class="m3-chip px-4">Batal</button>
                     <button type="submit" class="m3-btn-primary">Simpan Perubahan</button>
+                </div>
+            </form>
+        </div>
+    </dialog>
+
+    <!-- Dialog: Bulk Delete Products (All or By Category) -->
+    <dialog id="product-bulk-delete-dialog" closedby="any" class="app-dialog" aria-labelledby="prod-bulk-del-title">
+        <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <h1 id="prod-bulk-del-title" class="text-base font-bold text-rose-700 dark:text-rose-400">Hapus Produk Massal</h1>
+                    <p class="text-xs text-muted mt-0.5">Hapus semua produk hasil impor PDF atau per kategori tertentu. Riwayat transaksi lama tidak ikut terhapus.</p>
+                </div>
+                <form method="dialog">
+                    <button type="submit" aria-label="Tutup dialog hapus massal" class="m3-icon-btn border border-[var(--outline-variant)]">✕</button>
+                </form>
+            </div>
+
+            <form method="POST" action="{{ route('products.bulkDestroy') }}" class="space-y-3" data-validate-form onsubmit="return confirm('Yakin ingin menghapus produk sesuai pilihan ini? Tindakan ini tidak bisa dibatalkan.')">
+                @csrf
+                @method('DELETE')
+
+                <div>
+                    <label for="bulk-del-cat" class="block text-xs font-semibold mb-1">Target Produk yang Dihapus</label>
+                    <select id="bulk-del-cat" name="target_category" class="m3-input min-h-10 py-2 text-sm">
+                        <option value="__ALL__">Semua Produk ({{ number_format($stats['total'], 0, ',', '.') }} item)</option>
+                        @foreach ($categories as $cat)
+                            <option value="{{ $cat }}">Kategori: {{ $cat }}</option>
+                        @endforeach
+                    </select>
+                </div>
+
+                <label class="flex items-center gap-2 text-xs font-medium cursor-pointer pt-1">
+                    <input type="checkbox" name="preserve_custom" value="1" class="w-4 h-4 accent-[var(--primary)]">
+                    <span>Sisakan produk yang sudah punya kode custom atau harga jual</span>
+                </label>
+
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" data-close-dialog class="m3-chip px-4" autofocus>Batal</button>
+                    <button type="submit" class="m3-btn-primary bg-rose-600 hover:bg-rose-700 border-rose-600">Hapus Produk Terpilih</button>
                 </div>
             </form>
         </div>
