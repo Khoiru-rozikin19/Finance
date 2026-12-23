@@ -768,4 +768,56 @@ TXT;
         $this->assertSame(53000, $s50->fresh()->sell_price);
         $this->assertSame(8500, $ax->fresh()->sell_price);
     }
+
+    public function test_gemini_empty_function_call_args_serializes_as_json_object_not_list(): void
+    {
+        ['user' => $user] = $this->seedDemo();
+
+        $user->whatsappSetting->update([
+            'ai_mode' => 'finance',
+            'ai_enabled' => true,
+            'ai_provider' => 'gemini',
+            'ai_model' => 'gemini-3.5-flash-lite',
+            'ai_api_key' => 'AQ.TestEmptyArgs',
+        ]);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestEmptyArgs' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'functionCall' => [
+                                    'name' => 'get_wallets',
+                                    'args' => new \stdClass,
+                                ],
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'text' => 'Siap Kin, dompet aman!',
+                            ]],
+                        ],
+                    ]],
+                ], 200),
+        ]);
+
+        $bot = app(WhatsappBotService::class);
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'Jual pulsa Telkomsel 10k cash');
+
+        $this->assertStringContainsString('dompet aman', $res['reply']);
+
+        // Second HTTP request echoing model's get_wallets call MUST encode `"args":{}` not `"args":[]`
+        $recorded = Http::recorded();
+        $this->assertCount(2, $recorded);
+        $secondBody = $recorded[1][0]->body();
+        $this->assertStringContainsString('"args":{}', $secondBody);
+        $this->assertStringNotContainsString('"args":[]', $secondBody);
+    }
 }

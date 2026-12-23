@@ -353,10 +353,22 @@ PROMPT;
             $functionCalls = array_values(array_filter($parts, fn ($p) => isset($p['functionCall'])));
 
             if ($functionCalls !== []) {
+                // Ensure empty `functionCall.args` serializes back as JSON object `{}` instead of PHP empty list `[]`
+                $sanitizedModelParts = array_map(function ($part) {
+                    if (isset($part['functionCall']) && is_array($part['functionCall'])) {
+                        $rawArgs = $part['functionCall']['args'] ?? [];
+                        $part['functionCall']['args'] = ($rawArgs === [] || ! is_array($rawArgs))
+                            ? new \stdClass
+                            : $rawArgs;
+                    }
+
+                    return $part;
+                }, $parts);
+
                 // Append model turn containing functionCall(s)
                 $contents[] = [
                     'role' => 'model',
-                    'parts' => $parts,
+                    'parts' => $sanitizedModelParts,
                 ];
 
                 $responseParts = [];
