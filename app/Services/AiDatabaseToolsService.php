@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Models\Wallet;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 class AiDatabaseToolsService
@@ -208,6 +209,31 @@ class AiDatabaseToolsService
                 ],
             ],
             [
+                'name' => 'delete_debt',
+                'description' => 'Hapus 1 catatan hutang/piutang berdasarkan debt_id (untuk penghapusan massal gunakan reset_financial_data).',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'debt_id' => ['type' => 'INTEGER', 'description' => 'ID hutang dari list_debts.'],
+                    ],
+                    'required' => ['debt_id'],
+                ],
+            ],
+            [
+                'name' => 'reset_financial_data',
+                'description' => 'Hapus massal seluruh riwayat transaksi dan/atau seluruh catatan hutang piutang, sekaligus mereset saldo semua dompet aktif ke nominal tertentu dalam 1 langkah (tanpa menghapus daftar dompet/kategori/produk). WAJIB minta konfirmasi user dulu sebelum memanggil tool ini.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'clear_transactions' => ['type' => 'BOOLEAN', 'description' => 'True untuk menghapus seluruh riwayat transaksi user.'],
+                        'clear_debts' => ['type' => 'BOOLEAN', 'description' => 'True untuk menghapus seluruh catatan hutang & piutang user.'],
+                        'reset_wallets_balance' => ['type' => 'INTEGER', 'description' => 'Jika diisi (misal 0 atau 100000), seluruh dompet aktif direset ke nominal ini dalam rupiah.'],
+                        'confirm' => ['type' => 'BOOLEAN', 'description' => 'Wajib true setelah user menyetujui tindakan ini.'],
+                    ],
+                    'required' => ['confirm'],
+                ],
+            ],
+            [
                 'name' => 'adjust_wallet_balance',
                 'description' => 'Opname / sesuaikan saldo suatu dompet ke nominal fisik nyata saat ini dan catat selisihnya.',
                 'parameters' => [
@@ -277,6 +303,8 @@ class AiDatabaseToolsService
             'create_transaction',
             'update_transaction',
             'delete_transaction',
+            'delete_debt',
+            'reset_financial_data',
             'adjust_wallet_balance',
             'manage_wallet',
             'manage_category_or_budget',
@@ -302,6 +330,8 @@ class AiDatabaseToolsService
                 'record_debt_payment' => $this->toolRecordDebtPayment($user, $args),
                 'update_transaction' => $this->toolUpdateTransaction($user, $args),
                 'delete_transaction' => $this->toolDeleteTransaction($user, (int) ($args['transaction_id'] ?? 0)),
+                'delete_debt' => $this->toolDeleteDebt($user, (int) ($args['debt_id'] ?? 0)),
+                'reset_financial_data' => $this->toolResetFinancialData($user, $args),
                 'adjust_wallet_balance' => $this->toolAdjustWalletBalance($user, $args),
                 'manage_wallet' => $this->toolManageWallet($user, $args),
                 'manage_category_or_budget' => $this->toolManageCategoryOrBudget($user, $args),
@@ -833,6 +863,77 @@ class AiDatabaseToolsService
             'deleted_title' => $title,
             'reverted_amount' => $amount,
         ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function toolDeleteDebt(User $user, int $debtId): array
+    {
+        $debt = Debt::where('user_id', $user->id)->find($debtId);
+        if (! $debt) {
+            return ['ok' => false, 'error' => "Catatan hutang #{$debtId} tidak ditemukan."];
+        }
+
+        $name = $debt->debtor_name;
+        $remaining = $debt->remaining_amount;
+        $debt->delete();
+
+        return [
+            'ok' => true,
+            'deleted_debt_id' => $debtId,
+            'debtor_name' => $name,
+            'remaining_amount' => $remaining,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolResetFinancialData(User $user, array $args): array
+    {
+        if (! ($args['confirm'] ?? false)) {
+            return ['ok' => false, 'error' => 'Aksi dibatalkan: parameter confirm harus true setelah user menyetujui.'];
+        }
+
+        $clearTx = (bool) ($args['clear_transactions'] ?? false);
+        $clearDebts = (bool) ($args['clear_debts'] ?? false);
+        $hasBalanceReset = array_key_exists('reset_wallets_balance', $args) && $args['reset_wallets_balance'] !== null;
+        $targetBalance = $hasBalanceReset ? max(0, (int) $args['reset_wallets_balance']) : null;
+
+        return DB::transaction(function () use ($user, $clearTx, $clearDebts, $targetBalance): array {
+            $deletedTx = 0;
+            $deletedDebts = 0;
+            $updatedWallets = [];
+
+            if ($clearDebts) {
+                $deletedDebts = Debt::where('user_id', $user->id)->delete();
+            }
+
+            if ($clearTx) {
+                $deletedTx = Transaction::where('user_id', $user->id)->delete();
+            }
+
+            if ($targetBalance !== null) {
+                $wallets = Wallet::where('user_id', $user->id)->where('is_active', true)->lockForUpdate()->get();
+                foreach ($wallets as $wallet) {
+                    $wallet->update(['balance' => $targetBalance]);
+                    $updatedWallets[] = [
+                        'name' => $wallet->name,
+                        'balance' => $targetBalance,
+                    ];
+                }
+            }
+
+            return [
+                'ok' => true,
+                'deleted_transactions' => $deletedTx,
+                'deleted_debts' => $deletedDebts,
+                'wallets_reset_to' => $targetBalance,
+                'wallets' => $updatedWallets,
+            ];
+        });
     }
 
     /**

@@ -525,4 +525,47 @@ TXT;
         ], allowWrites: true);
         $this->assertFalse($rejected['ok']);
     }
+
+    public function test_ai_can_reset_all_transactions_debts_and_wallet_balances_in_one_call(): void
+    {
+        ['user' => $user] = $this->seedDemo();
+
+        Debt::create([
+            'user_id' => $user->id,
+            'type' => 'receivable',
+            'debtor_name' => 'Budi',
+            'normalized_name' => 'budi',
+            'total_amount' => 20000,
+            'paid_amount' => 0,
+            'remaining_amount' => 20000,
+            'status' => 'unpaid',
+        ]);
+
+        $tools = app(AiDatabaseToolsService::class);
+
+        // Must reject if confirm != true
+        $denied = $tools->execute($user, 'reset_financial_data', [
+            'clear_transactions' => true,
+            'clear_debts' => true,
+            'reset_wallets_balance' => 100000,
+            'confirm' => false,
+        ], allowWrites: true);
+        $this->assertFalse($denied['ok']);
+
+        // Execute atomic reset with confirm: true
+        $res = $tools->execute($user, 'reset_financial_data', [
+            'clear_transactions' => true,
+            'clear_debts' => true,
+            'reset_wallets_balance' => 100000,
+            'confirm' => true,
+        ], allowWrites: true);
+
+        $this->assertTrue($res['ok']);
+        $this->assertSame(0, Transaction::where('user_id', $user->id)->count());
+        $this->assertSame(0, Debt::where('user_id', $user->id)->count());
+
+        foreach ($user->wallets()->where('is_active', true)->get() as $w) {
+            $this->assertSame(100000, $w->balance);
+        }
+    }
 }

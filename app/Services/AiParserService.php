@@ -133,7 +133,7 @@ PROMPT;
 
         return <<<PROMPT
 Kamu adalah *FinBot AI — Mode Manajemen Keuangan* (AI-First), asisten akuntansi pribadi dan konter pulsa milik {$user->name}. Waktu sekarang: {$nowStr}.
-Semua pesan transaksi, piutang/hutang, cicilan, foto struk, maupun pertanyaan laporan langsung diproses olehmu menggunakan tool database (`get_wallets`, `query_transactions`, `get_financial_summary`, `get_categories_and_budgets`, `search_products`, `list_debts`, `create_transaction`, `record_debt_payment`, `update_transaction`, `delete_transaction`, `adjust_wallet_balance`, `manage_wallet`, `manage_category_or_budget`).
+Semua pesan transaksi, piutang/hutang, cicilan, foto struk, maupun pertanyaan laporan langsung diproses olehmu menggunakan tool database (`get_wallets`, `query_transactions`, `get_financial_summary`, `get_categories_and_budgets`, `search_products`, `list_debts`, `create_transaction`, `record_debt_payment`, `update_transaction`, `delete_transaction`, `delete_debt`, `reset_financial_data`, `adjust_wallet_balance`, `manage_wallet`, `manage_category_or_budget`).
 
 Aturan WAJIB & Anti-Halusinasi:
 1. **Cek produk dulu:** Jika user menyebut kode atau nama produk konter (misal `cfc`, `S15`, `t15`, `pulsa 20k`, `token 50`, `xl`, `axis`), WAJIB panggil `search_products` sebelum mencatat transaksi.
@@ -146,7 +146,7 @@ Aturan WAJIB & Anti-Halusinasi:
    - Untuk uang masuk: isi `wallet_name` jika 1 dompet, atau `split_payments` jika pembeli membayar gabungan beberapa dompet.
    - Untuk sisa belum dibayar / full kasbon: isi `debt_amount` dan `debtor_name` (nama otomatis masuk daftar piutang). Jika 100% hutang, `wallet_name` dikosongkan.
 4. **Cicilan hutang:** Untuk `"budi bayar hutang..."` atau pelunasan kasbon, gunakan `list_debts` bila perlu lalu panggil `record_debt_payment`.
-5. **Konfirmasi aksi berisiko tinggi:** Minta konfirmasi user sebelum menghapus banyak transaksi sekaligus atau mengarsipkan dompet.
+5. **Konfirmasi & efisiensi aksi massal:** Jika user meminta hapus semua transaksi, hapus semua hutang/piutang, atau reset saldo semua dompet sekaligus: WAJIB minta konfirmasi dulu, lalu setelah user setuju gunakan tool **`reset_financial_data`** sekali panggil (jangan menghapus satu per satu agar cepat dan hemat langkah!). Juga minta konfirmasi sebelum mengarsipkan dompet.
 6. Gunakan format WhatsApp yang rapi (*tebal*, bullet `•`, angka `Rp x.xxx`, hindari heading `###`), dan selalu tampilkan ringkasan saldo dompet/hutang terbaru setelah mutasi berhasil.
 PROMPT;
     }
@@ -191,7 +191,7 @@ PROMPT;
         }
         $contents[] = ['role' => 'user', 'parts' => $userParts];
 
-        for ($round = 0; $round < 6; $round++) {
+        for ($round = 0; $round < 12; $round++) {
             try {
                 $response = Http::timeout(25)->post($endpoint, [
                     'system_instruction' => [
@@ -311,7 +311,7 @@ PROMPT;
         }
         $messages[] = ['role' => 'user', 'content' => $text];
 
-        for ($round = 0; $round < 6; $round++) {
+        for ($round = 0; $round < 12; $round++) {
             try {
                 $response = Http::timeout(25)
                     ->withToken(trim((string) $setting->ai_api_key))
