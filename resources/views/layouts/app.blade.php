@@ -148,11 +148,13 @@
             <!-- Fixed 56px Top Utility Bar -->
             <header class="m3-topbar">
                 <div class="flex items-center gap-2.5 min-w-0">
-                    <button id="sidebar-collapse-btn" type="button" aria-label="Ciutkan atau buka sidebar" aria-expanded="true" class="hidden lg:inline-flex m3-icon-btn">
-                        <svg class="w-5 h-5" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h10M4 18h16"/>
-                        </svg>
-                    </button>
+                    <div class="hidden lg:flex">
+                        <button id="sidebar-collapse-btn" type="button" aria-label="Ciutkan atau buka sidebar" aria-expanded="true" class="m3-icon-btn">
+                            <svg class="w-5 h-5" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h10M4 18h16"/>
+                            </svg>
+                        </button>
+                    </div>
 
                     <div class="flex lg:hidden items-center gap-2.5 min-w-0">
                         <button type="button" command="show-modal" commandfor="mobile-nav-dialog" aria-label="Buka menu" class="m3-icon-btn">
