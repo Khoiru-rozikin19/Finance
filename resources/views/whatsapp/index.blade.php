@@ -219,8 +219,8 @@
                             <label class="m3-row-card flex items-start gap-3 cursor-pointer">
                                 <input type="radio" name="ai_mode" value="finance" class="mt-0.5" {{ $currentAiMode === 'finance' ? 'checked' : '' }}>
                                 <div>
-                                    <div class="text-xs font-semibold text-blue-700 dark:text-blue-300">Mode Manajemen Keuangan (Baca + Ubah Database)</div>
-                                    <div class="text-[11px] text-muted">AI punya akses membaca &amp; mengubah transaksi, dompet, saldo opname, anggaran, analisis arus kas, dan foto struk. Tetap tercatat di log.</div>
+                                    <div class="text-xs font-semibold text-blue-700 dark:text-blue-300">Mode Manajemen Keuangan (AI-First · Baca + Ubah Database)</div>
+                                    <div class="text-[11px] text-muted">Semua chat transaksi, piutang/hutang, split dompet &amp; foto struk langsung dipahami AI tanpa kaku aturan urutan kata (perintah cepat <code class="font-mono-num">saldo</code>, <code class="font-mono-num">cek hutang</code>, <code class="font-mono-num">rekap</code>, <code class="font-mono-num">batal</code> tetap instan 0 kuota).</div>
                                 </div>
                             </label>
 

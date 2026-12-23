@@ -62,6 +62,9 @@ class WhatsappBotService
         }
 
         $aiMode = $setting->effectiveAiMode();
+        $aiReady = ($aiMode === 'finance')
+            && ! empty($setting->ai_api_key)
+            && $setting->ai_provider !== 'none';
 
         // In Mode Chatbot Biasa ('chat'), skip rule-parser & skip DB logging (wa_logs),
         // giving Gemini read-only DB access + free general chat!
@@ -93,9 +96,9 @@ class WhatsappBotService
             ];
         }
 
-        // 1. Query / Utility / Debt Commands (saldo, rekap, untung, hutang, bayar hutang, batal, menu)
+        // 1. Instant deterministic commands (menu, saldo, cek hutang, rekap, untung, batal) — 0ms, 0 API quota
         if ($imageBase64 === null) {
-            $commandReply = $this->tryHandleCommand($user, $setting, $text, $dryRun);
+            $commandReply = $this->tryHandleCommand($user, $setting, $text, $dryRun, allowRuleDebtPay: ! $aiReady);
             if ($commandReply !== null) {
                 return [
                     'status' => 'command',
@@ -105,9 +108,11 @@ class WhatsappBotService
             }
         }
 
-        // 2. Fast Rule-Based Parser (text only)
+        // 2. When AI-First ('finance' mode + API key configured) is active, route ALL transaction/debt
+        //    messages directly to Gemini Function Calling instead of regex rules!
+        //    Rule-based parser only runs when AI is off/unconfigured.
         $source = 'wa_rule';
-        $payload = $imageBase64 === null ? $this->parseWithRules($user, $setting, $text) : null;
+        $payload = (! $aiReady && $imageBase64 === null) ? $this->parseWithRules($user, $setting, $text) : null;
 
         if ($payload !== null) {
             if ($dryRun) {
@@ -342,7 +347,7 @@ class WhatsappBotService
         return $digits;
     }
 
-    private function tryHandleCommand(User $user, WhatsappSetting $setting, string $text, bool $dryRun): ?string
+    private function tryHandleCommand(User $user, WhatsappSetting $setting, string $text, bool $dryRun, bool $allowRuleDebtPay = true): ?string
     {
         $lower = mb_strtolower(trim($text));
 
@@ -431,13 +436,12 @@ class WhatsappBotService
             return implode("\n", $lines);
         }
 
-        // Debt payment commands:
-        //   "dimas bayar hutang 28rb ke bca"
-        //   "bayar hutang dimas 28rb cash"
-        //   "dimas lunasi hutang ke cash"
-        $debtPayReply = $this->tryHandleDebtPaymentCommand($user, $lower, $dryRun);
-        if ($debtPayReply !== null) {
-            return $debtPayReply;
+        // Debt payment commands (rule fallback when AI is off):
+        if ($allowRuleDebtPay) {
+            $debtPayReply = $this->tryHandleDebtPaymentCommand($user, $lower, $dryRun);
+            if ($debtPayReply !== null) {
+                return $debtPayReply;
+            }
         }
 
         if (in_array($lower, ['rekap', 'hari ini', 'rekap hari ini', 'untung', 'untung hari ini', 'laba'], true)) {

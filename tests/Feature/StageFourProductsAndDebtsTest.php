@@ -12,6 +12,7 @@ use App\Services\ProductImportService;
 use App\Services\WhatsappBotService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class StageFourProductsAndDebtsTest extends TestCase
@@ -416,5 +417,112 @@ TXT;
         $this->assertSame('partial', $debt->status);
         $this->assertSame(15000, $debt->remaining_amount);
         $this->assertSame($cashBefore + 15000, $cash->fresh()->balance);
+    }
+
+    public function test_ai_first_mode_handles_budi_hutang_cfc_without_rule_misparse(): void
+    {
+        ['user' => $user, 'server' => $server] = $this->seedDemo();
+
+        Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'XLCFC15',
+            'custom_code' => 'CFC',
+            'category_group' => 'XL',
+            'name' => 'XL Xtra Conference 15GB 7 Hari',
+            'cost_price' => 10550,
+            'sell_price' => 18000,
+        ]);
+
+        $user->whatsappSetting->update([
+            'ai_mode' => 'finance',
+            'ai_enabled' => true,
+            'ai_provider' => 'gemini',
+            'ai_model' => 'gemini-3.5-flash-lite',
+            'ai_api_key' => 'AQ.TestAiFirstKey',
+        ]);
+
+        $serverBefore = $server->balance;
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.TestAiFirstKey' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'functionCall' => [
+                                    'name' => 'search_products',
+                                    'args' => ['query' => 'cfc'],
+                                ],
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'functionCall' => [
+                                    'name' => 'create_transaction',
+                                    'args' => [
+                                        'scope' => 'konter',
+                                        'type' => 'sale',
+                                        'product_code' => 'cfc',
+                                        'title' => 'CFC · XL Xtra Conference 15GB 7 Hari (Hutang Budi)',
+                                        'amount' => 18000,
+                                        'debt_amount' => 18000,
+                                        'debtor_name' => 'Budi',
+                                    ],
+                                ],
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [[
+                                'text' => '✅ Tercatat via AI! Penjualan CFC Rp 18.000 (modal Rp 10.550) masuk piutang Budi.',
+                            ]],
+                        ],
+                    ]],
+                ], 200),
+        ]);
+
+        $bot = app(WhatsappBotService::class);
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'budi hutang cfc');
+
+        $this->assertSame('processed', $res['status']);
+        $tx = $res['transaction'];
+        $this->assertNotNull($tx);
+        $this->assertSame('wa_ai', $tx->source);
+        $this->assertSame(10550, $tx->cost_amount);
+        $this->assertSame(18000, $tx->amount);
+        $this->assertSame(7450, $tx->profitAmount());
+        $this->assertSame($server->id, $tx->target_wallet_id);
+        $this->assertSame($serverBefore - 10550, $server->fresh()->balance);
+
+        // Must register Budi as debtor, NEVER Cfc!
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Budi',
+            'remaining_amount' => 18000,
+        ]);
+        $this->assertDatabaseMissing('debts', ['debtor_name' => 'Cfc']);
+
+        // Guardrail: tool blocks manual sale if cost_amount <= 0 without product_code
+        $tools = app(AiDatabaseToolsService::class);
+        $rejected = $tools->execute($user, 'create_transaction', [
+            'scope' => 'konter',
+            'type' => 'sale',
+            'title' => 'Pulsa 20k',
+            'amount' => 20000,
+            'cost_amount' => 0,
+            'debt_amount' => 20000,
+            'debtor_name' => 'Budi',
+        ], allowWrites: true);
+        $this->assertFalse($rejected['ok']);
     }
 }

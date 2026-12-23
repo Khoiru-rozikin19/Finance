@@ -551,9 +551,30 @@ class AiDatabaseToolsService
             }
         }
 
+        $type = in_array($args['type'] ?? '', ['sale', 'expense', 'income', 'transfer'], true) ? $args['type'] : 'expense';
         $debtAmount = max(0, (int) ($args['debt_amount'] ?? 0));
         $debtorName = trim((string) ($args['debtor_name'] ?? ''));
-        $amount = max(1, (int) ($args['amount'] ?? ($product?->sell_price ?? 0)));
+
+        $rawAmount = isset($args['amount']) ? (int) $args['amount'] : 0;
+        if ($rawAmount <= 0 && $product !== null && $product->sell_price !== null) {
+            $rawAmount = (int) $product->sell_price;
+        }
+        if ($rawAmount <= 0) {
+            return ['ok' => false, 'error' => 'Nominal / harga jual (amount) belum diketahui. Tanya harga jualnya ke user terlebih dahulu.'];
+        }
+        $amount = $rawAmount;
+
+        $costAmount = isset($args['cost_amount'])
+            ? (int) $args['cost_amount']
+            : ($type === 'sale' && $product !== null ? (int) $product->cost_price : 0);
+
+        // Guardrail: never silently record a manual sale with cost_amount = 0 unless backed by a 0-cost/cashback catalog product
+        if ($type === 'sale' && $product === null && $costAmount <= 0) {
+            return [
+                'ok' => false,
+                'error' => 'Penjualan konter (type="sale") wajib memiliki harga modal (cost_amount > 0) atau product_code yang valid. Jika modal belum disebut user, tanya user berapa modalnya atau kode produknya.',
+            ];
+        }
 
         $wallet = null;
         if (! empty($args['wallet_name'])) {
@@ -571,10 +592,10 @@ class AiDatabaseToolsService
             if (! $targetWallet) {
                 return ['ok' => false, 'error' => 'Dompet tujuan/modal "'.$args['target_wallet_name'].'" tidak ditemukan.'];
             }
+        } elseif ($type === 'sale') {
+            $targetWallet = $user->whatsappSetting?->defaultServerWallet
+                ?? $user->wallets()->where('is_active', true)->where('is_server_balance', true)->first();
         }
-
-        $type = in_array($args['type'] ?? '', ['sale', 'expense', 'income', 'transfer'], true) ? $args['type'] : 'expense';
-        $costAmount = (int) ($args['cost_amount'] ?? ($type === 'sale' && $product ? $product->cost_price : 0));
 
         $category = ! empty($args['category_name'])
             ? $this->findCategoryByName($user, (string) $args['category_name'])
