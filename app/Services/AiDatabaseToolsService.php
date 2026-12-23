@@ -171,10 +171,10 @@ class AiDatabaseToolsService
                     'properties' => [
                         'debtor_name' => ['type' => 'STRING', 'description' => 'Nama orang yang membayar hutang (misal Dimas).'],
                         'amount' => ['type' => 'INTEGER', 'description' => 'Nominal pembayaran dalam rupiah.'],
-                        'wallet_name' => ['type' => 'STRING', 'description' => 'Dompet penerima uang bayar hutang (misal Cash, BCA, DANA).'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'WAJIB diisi dompet penerima uang bayar hutang (misal Cash, BCA, DANA). Jangan mengarang — jika user belum menyebut dompet, tanya dulu!'],
                         'notes' => ['type' => 'STRING', 'description' => 'Catatan cicilan (opsional).'],
                     ],
-                    'required' => ['debtor_name', 'amount'],
+                    'required' => ['debtor_name', 'amount', 'wallet_name'],
                 ],
             ],
             [
@@ -814,14 +814,14 @@ class AiDatabaseToolsService
      */
     private function toolRecordDebtPayment(User $user, array $args): array
     {
-        $wallet = null;
-        if (! empty($args['wallet_name'])) {
-            $wallet = $this->findWalletByNameOrAlias($user, (string) $args['wallet_name']);
-            if (! $wallet) {
-                return ['ok' => false, 'error' => 'Dompet "'.$args['wallet_name'].'" tidak ditemukan.'];
-            }
-        } else {
-            $wallet = $user->wallets()->where('is_active', true)->where('is_server_balance', false)->orderByRaw("CASE WHEN type = 'cash' THEN 0 ELSE 1 END")->first();
+        $walletName = trim((string) ($args['wallet_name'] ?? ''));
+        if ($walletName === '') {
+            return ['ok' => false, 'error' => 'Dompet penerima pembayaran belum disebutkan. Tanya user dulu uang pembayaran ini masuk ke dompet mana (misal Cash, DANA, atau BCA).'];
+        }
+
+        $wallet = $this->findWalletByNameOrAlias($user, $walletName);
+        if (! $wallet) {
+            return ['ok' => false, 'error' => 'Dompet "'.$walletName.'" tidak ditemukan.'];
         }
 
         $res = $this->debts->recordPaymentByName(
@@ -833,7 +833,7 @@ class AiDatabaseToolsService
         );
 
         return ['ok' => true] + $res + [
-            'wallet_balance_after' => $wallet?->fresh()?->balance,
+            'wallet_balance_after' => $wallet->fresh()?->balance,
         ];
     }
 

@@ -820,4 +820,30 @@ TXT;
         $this->assertStringContainsString('"args":{}', $secondBody);
         $this->assertStringNotContainsString('"args":[]', $secondBody);
     }
+
+    public function test_record_debt_payment_tool_rejects_missing_wallet_instead_of_guessing_cash(): void
+    {
+        ['user' => $user] = $this->seedDemo();
+
+        Debt::create([
+            'user_id' => $user->id,
+            'type' => 'receivable',
+            'debtor_name' => 'Budi',
+            'normalized_name' => 'budi',
+            'total_amount' => 10000,
+            'paid_amount' => 0,
+            'remaining_amount' => 10000,
+            'status' => 'unpaid',
+        ]);
+
+        $tools = app(AiDatabaseToolsService::class);
+        $res = $tools->execute($user, 'record_debt_payment', [
+            'debtor_name' => 'Budi',
+            'amount' => 6000,
+        ], allowWrites: true);
+
+        $this->assertFalse($res['ok']);
+        $this->assertStringContainsString('Dompet penerima', $res['error']);
+        $this->assertSame(10000, Debt::where('user_id', $user->id)->firstOrFail()->remaining_amount);
+    }
 }
