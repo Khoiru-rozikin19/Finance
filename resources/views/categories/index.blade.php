@@ -4,9 +4,9 @@
 
 @section('content')
 <div class="max-w-7xl mx-auto space-y-6">
-    <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="cat-page-title">
-        <div class="space-y-1">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">KATEGORI &amp; KONTROL ANGGARAN</div>
+    <section class="m3-hero-card flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="cat-page-title">
+        <div class="space-y-1.5">
+            <span class="m3-eyebrow-pill">KATEGORI &amp; KONTROL ANGGARAN</span>
             <h1 id="cat-page-title" class="text-[22px] sm:text-2xl font-bold tracking-tight">Kategori &amp; Batas Anggaran</h1>
             <p class="text-[12.5px] text-muted">Atur kategori ruang Pribadi maupun Konter Pulsa beserta kata kunci otomatisnya dan batas belanja bulanan.</p>
         </div>
@@ -97,8 +97,8 @@
 
     <!-- Categories Grouped by Scope -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        @foreach (['konter' => ['label' => 'Kategori Usaha Konter Pulsa', 'items' => $konterCategories], 'pribadi' => ['label' => 'Kategori Keuangan Pribadi', 'items' => $pribadiCategories]] as $scopeKey => $group)
-            <section class="m3-tonal-card space-y-3.5" aria-labelledby="cat-group-{{ $scopeKey }}">
+        @foreach (['konter' => ['label' => 'Kategori Usaha Konter Pulsa', 'items' => $konterCategories, 'tone' => 'm3-card-blue'], 'pribadi' => ['label' => 'Kategori Keuangan Pribadi', 'items' => $pribadiCategories, 'tone' => 'm3-card-violet']] as $scopeKey => $group)
+            <section class="m3-tonal-card {{ $group['tone'] }} space-y-3.5" aria-labelledby="cat-group-{{ $scopeKey }}">
                 <div class="flex items-center justify-between">
                     <h2 id="cat-group-{{ $scopeKey }}" class="text-[15.75px] font-bold">{{ $group['label'] }}</h2>
                     <span class="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold" style="background-color: var(--primary-container); color: var(--on-primary-container);">{{ $group['items']->count() }}</span>

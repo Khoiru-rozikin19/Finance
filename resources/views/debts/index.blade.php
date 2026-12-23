@@ -5,9 +5,9 @@
 @section('content')
 <div class="max-w-7xl mx-auto space-y-6">
     <!-- Hero Header -->
-    <section class="flex flex-col md:flex-row md:items-end justify-between gap-4" aria-labelledby="debts-title">
-        <div class="space-y-1">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">BUKU KASBON &amp; PIUTANG PELANGGAN</div>
+    <section class="m3-hero-card flex flex-col md:flex-row md:items-end justify-between gap-4" aria-labelledby="debts-title">
+        <div class="space-y-1.5">
+            <span class="m3-eyebrow-pill">BUKU KASBON &amp; PIUTANG PELANGGAN</span>
             <h1 id="debts-title" tabindex="-1" class="text-[22px] sm:text-2xl font-bold tracking-tight">Catatan Hutang &amp; Piutang</h1>
             <p class="text-[12.5px] text-muted">Dipisahkan dari Total Saldo Nyata. Nama penghutang baru di WhatsApp otomatis tercatat di sini dan bisa dilunasi bertahap.</p>
         </div>
@@ -30,7 +30,7 @@
 
     <!-- Summary Cards -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-amber">
             <span class="text-xs font-medium text-muted">Piutang Belum Lunas</span>
             <div>
                 <div class="font-mono-num text-lg sm:text-xl font-bold text-amber-700 dark:text-amber-300">
@@ -39,19 +39,19 @@
                 <div class="text-[11px] text-muted mt-0.5">{{ $summary['open_people_count'] }} pelanggan masih punya tagihan</div>
             </div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-rose">
             <span class="text-xs font-medium text-muted">Hutang Kita Belum Lunas</span>
             <div class="font-mono-num text-lg sm:text-xl font-bold text-rose-700 dark:text-rose-400">
                 Rp {{ number_format($summary['open_payable'], 0, ',', '.') }}
             </div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-emerald">
             <span class="text-xs font-medium text-muted">Total Sudah Terbayar</span>
             <div class="font-mono-num text-lg sm:text-xl font-bold text-emerald-700 dark:text-emerald-400">
                 Rp {{ number_format($summary['paid_total'], 0, ',', '.') }}
             </div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-violet">
             <span class="text-xs font-medium text-muted">Format Pelunasan WA</span>
             <div class="text-[11.5px] font-mono-num font-semibold" style="color: var(--primary);">
                 dimas bayar hutang 28rb ke bca
@@ -61,7 +61,7 @@
 
     <!-- Per-Debtor Quick Pills (if open) -->
     @if ($groupedDebtors->isNotEmpty())
-        <section aria-label="Ringkasan piutang per pelanggan" class="m3-card-elevated space-y-2.5">
+        <section aria-label="Ringkasan piutang per pelanggan" class="m3-card-elevated m3-card-amber space-y-2.5">
             <h2 class="text-xs font-bold uppercase tracking-wider text-muted">Rekap Pelanggan Belum Lunas</h2>
             <div class="flex flex-wrap gap-2">
                 @foreach ($groupedDebtors as $gd)
@@ -77,7 +77,7 @@
 
     <!-- Search & Filter Bar -->
     <search aria-label="Filter daftar hutang dan piutang">
-        <form method="GET" action="{{ route('debts.index') }}" class="m3-card-elevated grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+        <form method="GET" action="{{ route('debts.index') }}" class="m3-card-elevated m3-card-cyan grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
             <div>
                 <label for="debt-tab" class="block text-[11px] font-semibold text-muted mb-1">Status</label>
                 <select id="debt-tab" name="tab" class="m3-input min-h-10 py-1.5 text-xs">

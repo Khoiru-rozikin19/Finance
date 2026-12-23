@@ -4,9 +4,9 @@
 
 @section('content')
 <div class="max-w-7xl mx-auto space-y-6">
-    <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="tx-page-title">
-        <div class="space-y-1">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">BUKU KAS &amp; PENJUALAN KONTER</div>
+    <section class="m3-hero-card flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="tx-page-title">
+        <div class="space-y-1.5">
+            <span class="m3-eyebrow-pill">BUKU KAS &amp; PENJUALAN KONTER</span>
             <h1 id="tx-page-title" class="text-[22px] sm:text-2xl font-bold tracking-tight">Riwayat &amp; Input Transaksi</h1>
             <p class="text-[12.5px] text-muted">Catat transaksi baru, filter data, edit/hapus dengan penyesuaian saldo otomatis, atau ekspor CSV.</p>
         </div>
@@ -37,26 +37,26 @@
 
     <!-- Filtered Summary Strip -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-violet">
             <span class="text-xs font-medium text-muted">Jumlah Data</span>
             <div class="font-mono-num text-lg font-bold">{{ $summary['count'] }} Transaksi</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-emerald">
             <span class="text-xs font-medium text-muted">Masuk / Omzet Jual</span>
             <div class="font-mono-num text-lg font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($summary['in'], 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-rose">
             <span class="text-xs font-medium text-muted">Pengeluaran</span>
             <div class="font-mono-num text-lg font-bold text-rose-700 dark:text-rose-400">Rp {{ number_format($summary['out'], 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-blue">
             <span class="text-xs font-medium text-muted">Laba Kotor Konter</span>
             <div class="font-mono-num text-lg font-bold text-blue-700 dark:text-blue-300">+Rp {{ number_format($summary['profit'], 0, ',', '.') }}</div>
         </article>
     </div>
 
     <!-- Multi-Field Filter Form (<search> landmark per Modern Web Guidance) -->
-    <search class="m3-tonal-card">
+    <search class="m3-tonal-card m3-card-cyan">
         <form method="GET" action="{{ route('transactions.index') }}" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
             <div>
                 <label for="f-scope" class="block text-[11px] font-semibold text-muted mb-1">Ruang</label>

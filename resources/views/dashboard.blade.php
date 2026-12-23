@@ -19,9 +19,9 @@
 
 <div class="max-w-7xl mx-auto space-y-6">
     <!-- Hero Greeting Block -->
-    <section class="flex flex-col md:flex-row md:items-end justify-between gap-4" aria-labelledby="page-title">
+    <section class="m3-hero-card flex flex-col md:flex-row md:items-end justify-between gap-4" aria-labelledby="page-title">
         <div class="space-y-1.5">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">{{ $scopeLabel }}</div>
+            <span class="m3-eyebrow-pill">{{ $scopeLabel }}</span>
             <h1 id="page-title" tabindex="-1" class="text-[22px] sm:text-2xl font-bold tracking-tight">Halo, {{ $user->name }}</h1>
             <p class="text-[12.5px] text-muted">
                 {{ $scopeDescription }} · <span class="font-semibold" style="color: var(--on-surface);">{{ $periodLabel }}</span>.
@@ -57,7 +57,7 @@
     <section aria-labelledby="kpi-heading">
         <h2 id="kpi-heading" class="visually-hidden">Ringkasan Angka Keuangan</h2>
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-            <article class="m3-metric-card">
+            <article class="m3-metric-card m3-card-blue">
                 <div class="flex items-center justify-between gap-2">
                     <span class="text-xs font-medium text-muted">Total Saldo Nyata</span>
                     <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs" style="background-color: var(--primary-container); color: var(--on-primary-container);" aria-hidden="true">💳</span>
@@ -80,7 +80,7 @@
                 </div>
             </article>
 
-            <article class="m3-metric-card">
+            <article class="m3-metric-card m3-card-emerald">
                 <div class="flex items-center justify-between gap-2">
                     <span class="text-xs font-medium text-muted">{{ $scope === 'konter' ? 'Omzet Penjualan' : 'Uang Masuk' }}</span>
                     <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" aria-hidden="true">↓</span>
@@ -92,7 +92,7 @@
             </article>
 
             @if ($scope === 'konter')
-                <article class="m3-metric-card">
+                <article class="m3-metric-card m3-card-cyan">
                     <div class="flex items-center justify-between gap-2">
                         <span class="text-xs font-medium text-muted">Laba Bersih Konter</span>
                         <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-blue-500/15 text-blue-700 dark:text-blue-300" aria-hidden="true">★</span>
@@ -108,7 +108,7 @@
                     </div>
                 </article>
             @else
-                <article class="m3-metric-card">
+                <article class="m3-metric-card m3-card-rose">
                     <div class="flex items-center justify-between gap-2">
                         <span class="text-xs font-medium text-muted">{{ $scope === 'pribadi' ? 'Belanja Pribadi' : 'Total Pengeluaran' }}</span>
                         <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-rose-500/15 text-rose-700 dark:text-rose-300" aria-hidden="true">↑</span>
@@ -120,7 +120,7 @@
                 </article>
             @endif
 
-            <article class="m3-metric-card">
+            <article class="m3-metric-card m3-card-violet">
                 <div class="flex items-center justify-between gap-2">
                     <span class="text-xs font-medium text-muted">Via Bot WA &amp; AI</span>
                     <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-sky-500/15 text-sky-700 dark:text-sky-300" aria-hidden="true">💬</span>
@@ -361,7 +361,7 @@
     </div>
 
     <!-- Recent Transactions Table -->
-    <section id="riwayat-transaksi" class="space-y-4" aria-labelledby="tx-table-heading">
+    <section id="riwayat-transaksi" class="m3-section-card space-y-4" aria-labelledby="tx-table-heading">
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
                 <h2 id="tx-table-heading" class="text-[15.75px] font-bold">Transaksi Terbaru</h2>

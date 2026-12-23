@@ -4,9 +4,9 @@
 
 @section('content')
 <div class="max-w-7xl mx-auto space-y-6">
-    <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="wa-page-title">
-        <div class="space-y-1">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">OTOMASI WHATSAPP &amp; AI PARSER</div>
+    <section class="m3-hero-card flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="wa-page-title">
+        <div class="space-y-1.5">
+            <span class="m3-eyebrow-pill">OTOMASI WHATSAPP &amp; AI PARSER</span>
             <h1 id="wa-page-title" class="text-[22px] sm:text-2xl font-bold tracking-tight">Bot WhatsApp (Baileys) &amp; AI</h1>
             <p class="text-[12.5px] text-muted">Tautkan perangkat WhatsApp via QR, atur whitelist pengirim, uji format chat, dan aktifkan AI untuk kalimat bebas atau foto struk.</p>
         </div>
@@ -399,7 +399,7 @@
     </div>
 
     <!-- Incoming WhatsApp Logs Table -->
-    <section class="space-y-3" aria-labelledby="wa-logs-heading">
+    <section class="m3-section-card space-y-3.5" aria-labelledby="wa-logs-heading">
         <div>
             <h2 id="wa-logs-heading" class="text-[15.75px] font-bold">Riwayat Log Pesan Masuk ({{ $waLogs->count() }} Terbaru)</h2>
             <p class="text-[11.5px] text-muted">Setiap pesan WhatsApp yang diproses atau gagal parse tercatat di sini.</p>

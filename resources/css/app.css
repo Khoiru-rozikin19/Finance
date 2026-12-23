@@ -476,6 +476,45 @@ body {
 }
 
 /* M3 Flat Tonal Cards (Shadow-Free, 1px Hairline Border) */
+/* ── Hero & Fun Tonal Card Palette (Light + Dark M3) ────────────────────── */
+.m3-hero-card {
+    background: linear-gradient(135deg, #eef4ff 0%, #f5f3ff 52%, #ecfeff 100%);
+    border: 1px solid #c7d7fe;
+    border-radius: 1.5rem;
+    padding: 1.25rem 1.375rem;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.m3-eyebrow-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: 9999px;
+    background-color: #dbeafe;
+    border: 1px solid #bfdbfe;
+    color: #1e40af;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.m3-section-card {
+    background-color: var(--surface-low);
+    border: 1px solid var(--outline-variant);
+    border-radius: 1.375rem;
+    padding: 1.25rem;
+}
+
+.m3-card-elevated {
+    background-color: var(--surface-low);
+    border: 1px solid var(--outline-variant);
+    border-radius: 1.25rem;
+    padding: 1.125rem 1.25rem;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
 .m3-metric-card {
     background-color: var(--surface-low);
     border: 1px solid var(--outline-variant);
@@ -486,6 +525,138 @@ body {
     justify-content: space-between;
     gap: 0.75rem;
     min-block-size: 5.75rem;
+}
+
+.m3-card-blue {
+    background: linear-gradient(145deg, #eff6ff 0%, #e0ecff 100%);
+    border-color: #bfdbfe;
+    color: #1e3a8a;
+}
+
+.m3-card-emerald {
+    background: linear-gradient(145deg, #ecfdf5 0%, #d1fae5 100%);
+    border-color: #a7f3d0;
+    color: #064e3b;
+}
+
+.m3-card-amber {
+    background: linear-gradient(145deg, #fffbeb 0%, #fef3c7 100%);
+    border-color: #fde68a;
+    color: #78350f;
+}
+
+.m3-card-rose {
+    background: linear-gradient(145deg, #fff1f2 0%, #ffe4e6 100%);
+    border-color: #fecdd3;
+    color: #881337;
+}
+
+.m3-card-violet {
+    background: linear-gradient(145deg, #f5f3ff 0%, #ede9fe 100%);
+    border-color: #ddd6fe;
+    color: #4c1d95;
+}
+
+.m3-card-cyan {
+    background: linear-gradient(145deg, #ecfeff 0%, #cffafe 100%);
+    border-color: #a5f3fc;
+    color: #164e63;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-hero-card {
+    background: linear-gradient(135deg, #172554 0%, #1e1b4b 55%, #083344 100%);
+    border-color: #3b4b7a;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-eyebrow-pill {
+    background-color: #1e3a8a;
+    border-color: #3b82f6;
+    color: #dbeafe;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-card-blue {
+    background: linear-gradient(145deg, #172554 0%, #1e3a8a 100%);
+    border-color: #2563eb;
+    color: #dbeafe;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-card-emerald {
+    background: linear-gradient(145deg, #022c22 0%, #064e3b 100%);
+    border-color: #059669;
+    color: #d1fae5;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-card-amber {
+    background: linear-gradient(145deg, #271a04 0%, #451a03 100%);
+    border-color: #d97706;
+    color: #fef3c7;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-card-rose {
+    background: linear-gradient(145deg, #2d0a16 0%, #4c0519 100%);
+    border-color: #e11d48;
+    color: #ffe4e6;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-card-violet {
+    background: linear-gradient(145deg, #1e1038 0%, #2e1065 100%);
+    border-color: #7c3aed;
+    color: #ede9fe;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .m3-card-cyan {
+    background: linear-gradient(145deg, #042430 0%, #083344 100%);
+    border-color: #0891b2;
+    color: #cffafe;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-hero-card {
+        background: linear-gradient(135deg, #172554 0%, #1e1b4b 55%, #083344 100%);
+        border-color: #3b4b7a;
+    }
+
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-eyebrow-pill {
+        background-color: #1e3a8a;
+        border-color: #3b82f6;
+        color: #dbeafe;
+    }
+
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-card-blue {
+        background: linear-gradient(145deg, #172554 0%, #1e3a8a 100%);
+        border-color: #2563eb;
+        color: #dbeafe;
+    }
+
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-card-emerald {
+        background: linear-gradient(145deg, #022c22 0%, #064e3b 100%);
+        border-color: #059669;
+        color: #d1fae5;
+    }
+
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-card-amber {
+        background: linear-gradient(145deg, #271a04 0%, #451a03 100%);
+        border-color: #d97706;
+        color: #fef3c7;
+    }
+
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-card-rose {
+        background: linear-gradient(145deg, #2d0a16 0%, #4c0519 100%);
+        border-color: #e11d48;
+        color: #ffe4e6;
+    }
+
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-card-violet {
+        background: linear-gradient(145deg, #1e1038 0%, #2e1065 100%);
+        border-color: #7c3aed;
+        color: #ede9fe;
+    }
+
+    :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .m3-card-cyan {
+        background: linear-gradient(145deg, #042430 0%, #083344 100%);
+        border-color: #0891b2;
+        color: #cffafe;
+    }
 }
 
 .m3-promo-card {
@@ -533,6 +704,17 @@ body {
     overflow: auto;
     max-inline-size: 100%;
     container-type: inline-size;
+    background-color: var(--surface-low);
+    border: 1px solid var(--outline-variant);
+    border-radius: 1.25rem;
+    padding: 0.75rem 1rem;
+}
+
+.m3-section-card .table-wrapper {
+    background-color: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
 }
 
 .tx-table {
@@ -555,9 +737,13 @@ body {
     padding: 0.25rem 1rem 0.5rem;
 }
 
-.tx-table tbody tr[data-tx-row] th,
-.tx-table tbody tr[data-tx-row] td {
-    background-color: var(--surface-low);
+.tx-table thead th {
+    text-align: start;
+}
+
+.tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) th,
+.tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) td {
+    background-color: var(--surface-lowest);
     padding: 0.875rem 1rem;
     border-block: 1px solid var(--outline-variant);
     vertical-align: middle;
@@ -565,16 +751,22 @@ body {
     font-weight: 400;
 }
 
-.tx-table tbody tr[data-tx-row] th:first-child {
+.tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) > :first-child {
     border-inline-start: 1px solid var(--outline-variant);
     border-start-start-radius: 1rem;
     border-end-start-radius: 1rem;
 }
 
-.tx-table tbody tr[data-tx-row] td:last-child {
+.tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) > :last-child {
     border-inline-end: 1px solid var(--outline-variant);
     border-start-end-radius: 1rem;
     border-end-end-radius: 1rem;
+}
+
+.tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])):hover > th,
+.tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])):hover > td {
+    border-color: #93c5fd;
+    background-color: color-mix(in srgb, var(--surface-lowest) 92%, #dbeafe 8%);
 }
 
 @container (width < 680px) {
@@ -591,29 +783,29 @@ body {
         display: none;
     }
 
-    .tx-table tbody tr[data-tx-row] {
+    .tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) {
         margin-block-end: 0.625rem;
         border: 1px solid var(--outline-variant);
         border-radius: 1rem;
-        background-color: var(--surface-low);
+        background-color: var(--surface-lowest);
         padding: 0.875rem 1rem;
     }
 
-    .tx-table tbody tr[data-tx-row] th,
-    .tx-table tbody tr[data-tx-row] td {
+    .tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) th,
+    .tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) td {
         border: 0;
         border-radius: 0;
         background: transparent;
         padding: 0.25rem 0;
     }
 
-    .tx-table tbody tr[data-tx-row] th {
+    .tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) th {
         padding-block-end: 0.5rem;
         margin-block-end: 0.45rem;
         border-block-end: 1px solid var(--outline-variant);
     }
 
-    .tx-table tbody tr[data-tx-row] td {
+    .tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) td {
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -621,7 +813,7 @@ body {
         font-size: 0.8125rem;
     }
 
-    .tx-table tbody tr[data-tx-row] td::before {
+    .tx-table tbody tr:not([data-empty-row]):not(:has(> td[colspan])) td::before {
         content: attr(data-label);
         color: var(--on-surface-variant);
         font-size: 0.72rem;

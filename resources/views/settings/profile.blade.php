@@ -4,9 +4,9 @@
 
 @section('content')
 <div class="max-w-5xl mx-auto space-y-6">
-    <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="settings-page-title">
-        <div class="space-y-1">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">AKUN &amp; KONFIGURASI</div>
+    <section class="m3-hero-card flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="settings-page-title">
+        <div class="space-y-1.5">
+            <span class="m3-eyebrow-pill">AKUN &amp; KONFIGURASI</span>
             <h1 id="settings-page-title" class="text-[22px] sm:text-2xl font-bold tracking-tight">Profil, Nomor WA &amp; Keamanan</h1>
             <p class="text-[12.5px] text-muted">Atur identitas akun, nomor WhatsApp yang diizinkan mencatat transaksi, dan kata sandi login.</p>
         </div>
@@ -19,7 +19,7 @@
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <!-- Profile & WhatsApp Whitelist Card -->
-        <section class="m3-tonal-card lg:col-span-7 space-y-4" aria-labelledby="profile-form-heading">
+        <section class="m3-tonal-card m3-card-blue lg:col-span-7 space-y-4" aria-labelledby="profile-form-heading">
             <div>
                 <h2 id="profile-form-heading" class="text-[15.75px] font-bold">Data Pemilik &amp; Nomor WhatsApp</h2>
                 <p class="text-[11.5px] text-muted">Nomor WA di sini akan otomatis disinkronkan ke whitelist Bot WhatsApp.</p>
@@ -115,7 +115,7 @@
         <!-- Right Column: Theme + Password + Bot Status -->
         <div class="lg:col-span-5 space-y-5">
             <!-- Password Change -->
-            <section class="m3-tonal-card space-y-4" aria-labelledby="password-form-heading">
+            <section class="m3-tonal-card m3-card-amber space-y-4" aria-labelledby="password-form-heading">
                 <div>
                     <h2 id="password-form-heading" class="text-[15.75px] font-bold">Ubah Kata Sandi</h2>
                     <p class="text-[11.5px] text-muted">Gunakan minimal 8 karakter untuk menjaga keamanan catatan keuanganmu.</p>

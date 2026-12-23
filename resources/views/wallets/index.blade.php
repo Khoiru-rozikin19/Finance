@@ -4,9 +4,9 @@
 
 @section('content')
 <div class="max-w-7xl mx-auto space-y-6">
-    <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="wallets-page-title">
-        <div class="space-y-1">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">MANAJEMEN DOMPET &amp; ALIAS BOT</div>
+    <section class="m3-hero-card flex flex-col sm:flex-row sm:items-end justify-between gap-4" aria-labelledby="wallets-page-title">
+        <div class="space-y-1.5">
+            <span class="m3-eyebrow-pill">MANAJEMEN DOMPET &amp; ALIAS BOT</span>
             <h1 id="wallets-page-title" class="text-[22px] sm:text-2xl font-bold tracking-tight">Dompet Bersama &amp; Saldo Server</h1>
             <p class="text-[12.5px] text-muted">Tambah rekening/e-wallet baru dan atur kata kunci alias agar Bot WhatsApp langsung mengenalinya.</p>
         </div>
@@ -32,29 +32,33 @@
 
     <!-- Summary Strip -->
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-blue">
             <span class="text-xs font-medium text-muted">Total Saldo Aktif</span>
             <div class="font-mono-num text-xl font-bold">Rp {{ number_format($totalBalance, 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-cyan">
             <span class="text-xs font-medium text-muted">Saldo Server Pulsa</span>
             <div class="font-mono-num text-xl font-bold text-blue-700 dark:text-blue-300">Rp {{ number_format($serverBalance, 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-emerald">
             <span class="text-xs font-medium text-muted">Kas Tunai / Bank / E-Wallet</span>
             <div class="font-mono-num text-xl font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($totalBalance - $serverBalance, 0, ',', '.') }}</div>
         </article>
     </div>
 
     <!-- Active Wallets List -->
-    <section class="space-y-3" aria-labelledby="active-wallets-heading">
+    <section class="m3-section-card space-y-3.5" aria-labelledby="active-wallets-heading">
         <h2 id="active-wallets-heading" class="text-[15.75px] font-bold">Dompet Aktif ({{ $activeWallets->count() }})</h2>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            @forelse ($activeWallets as $w)
+            @php
+                $walletPalette = ['m3-card-blue', 'm3-card-emerald', 'm3-card-cyan', 'm3-card-violet', 'm3-card-amber'];
+            @endphp
+            @forelse ($activeWallets as $idx => $w)
                 @php
                     $aliasesString = implode(', ', $w->aliases ?? []);
+                    $cardTint = $walletPalette[$idx % count($walletPalette)];
                 @endphp
-                <article class="m3-tonal-card flex flex-col justify-between gap-4">
+                <article class="m3-tonal-card {{ $cardTint }} flex flex-col justify-between gap-4">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0 space-y-1">
                             <div class="flex flex-wrap items-center gap-2">
@@ -115,7 +119,7 @@
     </section>
 
     @if ($archivedWallets->isNotEmpty())
-        <section class="space-y-3" aria-labelledby="archived-wallets-heading">
+        <section class="m3-section-card space-y-3" aria-labelledby="archived-wallets-heading">
             <h2 id="archived-wallets-heading" class="text-[14.5px] font-bold text-muted">Dompet Diarsipkan ({{ $archivedWallets->count() }})</h2>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 @foreach ($archivedWallets as $w)

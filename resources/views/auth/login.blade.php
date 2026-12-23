@@ -37,9 +37,9 @@
     </header>
 
     <main class="w-full max-w-md mx-auto my-8">
-        <section class="rounded-[28px] p-6 sm:p-8 border border-[var(--outline-variant)] space-y-6" style="background-color: var(--surface-lowest);" aria-labelledby="login-heading">
+        <section class="m3-hero-card rounded-[28px] p-6 sm:p-8 space-y-6" aria-labelledby="login-heading">
             <div class="space-y-1.5">
-                <span class="inline-block px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wide" style="background-color: var(--primary-container); color: var(--on-primary-container);">
+                <span class="m3-eyebrow-pill">
                     AKSES PRIBADI
                 </span>
                 <h1 id="login-heading" class="text-xl sm:text-2xl font-bold tracking-tight">Masuk ke Dashboard</h1>

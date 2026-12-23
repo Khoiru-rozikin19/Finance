@@ -5,9 +5,9 @@
 @section('content')
 <div class="max-w-7xl mx-auto space-y-6">
     <!-- Hero Header -->
-    <section class="flex flex-col md:flex-row md:items-end justify-between gap-4" aria-labelledby="products-title">
-        <div class="space-y-1">
-            <div class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--primary);">KATALOG SERVER PULSA &amp; PPOB</div>
+    <section class="m3-hero-card flex flex-col md:flex-row md:items-end justify-between gap-4" aria-labelledby="products-title">
+        <div class="space-y-1.5">
+            <span class="m3-eyebrow-pill">KATALOG SERVER PULSA &amp; PPOB</span>
             <h1 id="products-title" tabindex="-1" class="text-[22px] sm:text-2xl font-bold tracking-tight">Produk, Harga Modal &amp; Kode Singkat</h1>
             <p class="text-[12.5px] text-muted">Impor PDF daftar harga OrderKuota, ubah kode sulit jadi kode custom singkat, atur harga jual, dan cari produk dengan cepat.</p>
         </div>
@@ -43,19 +43,19 @@
 
     <!-- Stats Summary -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-violet">
             <span class="text-xs font-medium text-muted">Total Produk Tersimpan</span>
             <div class="font-mono-num text-lg sm:text-xl font-bold">{{ number_format($stats['total'], 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-emerald">
             <span class="text-xs font-medium text-muted">Sudah Ada Harga Jual</span>
             <div class="font-mono-num text-lg sm:text-xl font-bold text-emerald-700 dark:text-emerald-400">{{ number_format($stats['priced'], 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-blue">
             <span class="text-xs font-medium text-muted">Kode Singkat Custom</span>
             <div class="font-mono-num text-lg sm:text-xl font-bold" style="color: var(--primary);">{{ number_format($stats['custom_codes'], 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card">
+        <article class="m3-metric-card m3-card-amber">
             <span class="text-xs font-medium text-muted">Kategori Operator/PPOB</span>
             <div class="font-mono-num text-lg sm:text-xl font-bold">{{ number_format($stats['categories'], 0, ',', '.') }}</div>
         </article>
@@ -63,7 +63,7 @@
 
     <!-- Search & Filters using semantic <search> landmark -->
     <search aria-label="Pencarian produk dan daftar harga">
-        <form method="GET" action="{{ route('products.index') }}" class="m3-card-elevated grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+        <form method="GET" action="{{ route('products.index') }}" class="m3-card-elevated m3-card-blue grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
             <div class="lg:col-span-2">
                 <label for="prod-q" class="block text-[11px] font-semibold text-muted mb-1">Cari Kode / Nama Produk</label>
                 <input
@@ -112,7 +112,7 @@
     </search>
 
     <!-- Tip banner for WA syntax -->
-    <div class="rounded-2xl p-3.5 text-xs border border-[var(--outline-variant)] flex flex-wrap items-center justify-between gap-2" style="background-color: var(--surface-low);">
+    <div class="m3-card-elevated m3-card-cyan text-xs flex flex-wrap items-center justify-between gap-2">
         <div>
             <span class="font-bold">💡 Cara pakai di WhatsApp:</span>
             Ketik <code class="font-mono-num px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-700 dark:text-blue-300">jual S15 cash</code> atau pakai kode custom buatanmu seperti <code class="font-mono-num px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-700 dark:text-blue-300">jual T15 hutang dimas</code>. Harga modal &amp; harga jual langsung terisi otomatis!
