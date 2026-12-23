@@ -290,6 +290,65 @@ class WhatsappController extends Controller
             ->with('status_wa', "Profil AI \"{$label}\" dihapus.");
     }
 
+    public function listAvailableModels(Request $request, AiProfile $aiProfile): JsonResponse
+    {
+        if ($aiProfile->user_id !== $request->user()->id) {
+            abort(403);
+        }
+
+        $apiKey = trim((string) $aiProfile->api_key);
+        if ($apiKey === '') {
+            return response()->json(['ok' => false, 'error' => 'API Key profil ini belum diisi.'], 422);
+        }
+
+        try {
+            if ($aiProfile->provider === 'gemini') {
+                $res = Http::timeout(10)->get('https://generativelanguage.googleapis.com/v1beta/models?key='.urlencode($apiKey));
+                if (! $res->successful()) {
+                    return response()->json(['ok' => false, 'error' => "Gemini HTTP {$res->status()}"], 422);
+                }
+
+                $models = collect($res->json('models', []))
+                    ->filter(fn ($m) => in_array('generateContent', (array) ($m['supportedGenerationMethods'] ?? []), true))
+                    ->map(fn ($m) => str_replace('models/', '', (string) ($m['name'] ?? '')))
+                    ->filter()
+                    ->values()
+                    ->take(25)
+                    ->all();
+
+                return response()->json(['ok' => true, 'models' => $models]);
+            }
+
+            $modelsEndpoint = match ($aiProfile->provider) {
+                'deepseek' => 'https://api.deepseek.com/v1/models',
+                'openrouter' => 'https://openrouter.ai/api/v1/models',
+                default => 'https://api.groq.com/openai/v1/models',
+            };
+
+            $res = Http::timeout(10)->withToken($apiKey)->get($modelsEndpoint);
+            if (! $res->successful()) {
+                $msg = (string) data_get($res->json(), 'error.message', "HTTP {$res->status()}");
+
+                return response()->json(['ok' => false, 'error' => $msg], 422);
+            }
+
+            $models = collect($res->json('data', []))
+                ->map(fn ($m) => (string) ($m['id'] ?? ''))
+                ->filter(fn ($id) => $id !== ''
+                    && ! str_contains($id, 'whisper')
+                    && ! str_contains($id, 'tts')
+                    && ! str_contains($id, 'guard')
+                    && ! str_contains($id, 'safeguard'))
+                ->values()
+                ->take(30)
+                ->all();
+
+            return response()->json(['ok' => true, 'models' => $models]);
+        } catch (Throwable $e) {
+            return response()->json(['ok' => false, 'error' => 'Gagal menghubungi API provider: '.$e->getMessage()], 500);
+        }
+    }
+
     private function syncDefaultProfileFromSettings(\App\Models\User $user, \App\Models\WhatsappSetting $setting): void
     {
         if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {

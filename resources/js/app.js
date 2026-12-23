@@ -682,12 +682,21 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    const editProfileFetchBtn = document.getElementById('ape-fetch-models-btn');
+    const editProfileModelsList = document.getElementById('ape-models-list');
+
     document.querySelectorAll('[data-edit-ai-profile]').forEach((btn) => {
         btn.addEventListener('click', () => {
             const dialog = document.getElementById('ai-profile-edit-dialog');
             const form = document.getElementById('ai-profile-edit-form');
             if (!dialog || !form) return;
             form.action = btn.dataset.action || '';
+            if (editProfileFetchBtn) {
+                editProfileFetchBtn.dataset.modelsUrl = btn.dataset.modelsUrl || '';
+            }
+            if (editProfileModelsList) {
+                editProfileModelsList.innerHTML = '';
+            }
             document.getElementById('ape-alias').value = btn.dataset.alias || '';
             document.getElementById('ape-label').value = btn.dataset.label || '';
             document.getElementById('ape-provider').value = btn.dataset.provider || 'groq';
@@ -696,6 +705,34 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('ape-active').checked = btn.dataset.active === '1';
             dialog.showModal();
         });
+    });
+
+    editProfileFetchBtn?.addEventListener('click', async () => {
+        const url = editProfileFetchBtn.dataset.modelsUrl;
+        if (!url || !editProfileModelsList) return;
+        editProfileModelsList.innerHTML = '<span class="text-muted">Mengambil daftar model dari API...</span>';
+        try {
+            const res = await fetch(url, { headers: { Accept: 'application/json' } });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+                editProfileModelsList.innerHTML = `<span class="text-rose-700 dark:text-rose-400">${data.error || 'Gagal mengambil model.'}</span>`;
+                return;
+            }
+            editProfileModelsList.innerHTML = '';
+            (data.models || []).forEach((modelId) => {
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = 'm3-chip min-h-7 px-2.5 text-[11px] font-mono-num';
+                chip.textContent = modelId;
+                chip.addEventListener('click', () => {
+                    const input = document.getElementById('ape-model');
+                    if (input) input.value = modelId;
+                });
+                editProfileModelsList.appendChild(chip);
+            });
+        } catch {
+            editProfileModelsList.innerHTML = '<span class="text-rose-700 dark:text-rose-400">Koneksi ke server gagal.</span>';
+        }
     });
 
     // 12. WhatsApp Control Panel (/whatsapp): quick sample fill & live QR polling

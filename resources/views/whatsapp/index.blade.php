@@ -373,6 +373,7 @@
                                     type="button"
                                     data-edit-ai-profile
                                     data-action="{{ route('whatsapp.profiles.update', $prof) }}"
+                                    data-models-url="{{ route('whatsapp.profiles.models', $prof) }}"
                                     data-alias="{{ $prof->alias }}"
                                     data-label="{{ $prof->label }}"
                                     data-provider="{{ $prof->provider }}"
@@ -564,6 +565,13 @@
                         <label for="ape-model" class="block text-xs font-semibold mb-1">ID Model API <span aria-hidden="true">*</span></label>
                         <input id="ape-model" name="model" type="text" required autocorrect="off" autocapitalize="none" spellcheck="false" class="m3-input min-h-10 py-2 text-sm font-mono-num">
                     </div>
+                </div>
+
+                <div class="space-y-1.5">
+                    <button id="ape-fetch-models-btn" type="button" class="m3-chip min-h-8 px-3 text-[11px]">
+                        🔍 Cek Model Tersedia di API Key Ini
+                    </button>
+                    <div id="ape-models-list" class="flex flex-wrap gap-1.5 text-[11px] empty:hidden"></div>
                 </div>
 
                 <div>

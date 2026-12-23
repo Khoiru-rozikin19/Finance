@@ -233,5 +233,23 @@ class StageFiveMultiModelAiTest extends TestCase
         );
 
         $this->assertStringContainsString('Gemini Vision', $imgRes['reply']);
+
+        // Part C: List live available models for Groq profile
+        Http::fake([
+            'https://api.groq.com/openai/v1/models' => Http::response([
+                'data' => [
+                    ['id' => 'llama-3.1-8b-instant'],
+                    ['id' => 'meta-llama/llama-4-scout-17b-16e-instruct'],
+                    ['id' => 'whisper-large-v3'],
+                ],
+            ], 200),
+        ]);
+
+        $this->actingAs($user)
+            ->getJson(route('whatsapp.profiles.models', $llama))
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonFragment(['llama-3.1-8b-instant'])
+            ->assertJsonMissing(['whisper-large-v3']);
     }
 }
