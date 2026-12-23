@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AiProfile;
 use App\Models\Category;
 use App\Models\Debt;
 use App\Models\Product;
@@ -49,7 +50,7 @@ class WhatsappBotService
             ];
         }
 
-        // 0. Mode switching & memory reset commands work across all modes
+        // 0. Mode switching, AI profile switching (/ai), & memory reset commands
         if ($imageBase64 === null) {
             $modeReply = $this->tryHandleModeCommand($user, $setting, $text, $dryRun);
             if ($modeReply !== null) {
@@ -61,22 +62,26 @@ class WhatsappBotService
             }
         }
 
+        // 0b. Per-message @alias override (e.g. "@llama budi hutang cfc" or "@deepseek analisa minggu ini")
+        $availableProfiles = $this->aiParser->getAvailableProfiles($user, $setting);
+        [$forcedProfile, $effectiveText] = $this->extractForcedAiProfile($text, $availableProfiles);
+
         $aiMode = $setting->effectiveAiMode();
-        $aiReady = ($aiMode === 'finance')
-            && ! empty($setting->ai_api_key)
-            && $setting->ai_provider !== 'none';
+        $aiReady = ($aiMode === 'finance') && $availableProfiles->isNotEmpty();
 
         // In Mode Chatbot Biasa ('chat'), skip rule-parser & skip DB logging (wa_logs),
-        // giving Gemini read-only DB access + free general chat!
+        // giving AI read-only DB access + free general chat!
         if ($aiMode === 'chat') {
             $aiResult = $this->aiParser->runAssistant(
                 user: $user,
                 setting: $setting,
                 mode: 'chat',
-                text: $text,
+                text: $effectiveText,
                 imageBase64: $imageBase64,
                 mimeType: $mimeType,
-                rememberMemory: ! $dryRun
+                rememberMemory: ! $dryRun,
+                preferredProfile: $forcedProfile,
+                allowFallback: $forcedProfile === null
             );
 
             if ($aiResult === null) {
@@ -91,13 +96,13 @@ class WhatsappBotService
 
             return [
                 'status' => 'chat',
-                'reply' => $aiResult['reply'],
+                'reply' => $this->appendModelAttribution($aiResult, $forcedProfile !== null),
                 'transaction' => null,
             ];
         }
 
-        // 1. Instant deterministic commands (menu, saldo, cek hutang, rekap, untung, batal) — 0ms, 0 API quota
-        if ($imageBase64 === null) {
+        // 1. Instant deterministic commands (only when not explicitly prefixed by @alias)
+        if ($imageBase64 === null && $forcedProfile === null) {
             $commandReply = $this->tryHandleCommand($user, $setting, $text, $dryRun, allowRuleDebtPay: ! $aiReady);
             if ($commandReply !== null) {
                 return [
@@ -108,11 +113,12 @@ class WhatsappBotService
             }
         }
 
-        // 2. When AI-First ('finance' mode + API key configured) is active, route ALL transaction/debt
-        //    messages directly to Gemini Function Calling instead of regex rules!
-        //    Rule-based parser only runs when AI is off/unconfigured.
+        // 2. When AI-First ('finance' mode + profile ready) or explicit @alias is used, skip regex rules!
+        //    Rule-based parser only runs when AI is off/unconfigured and no @alias was invoked.
         $source = 'wa_rule';
-        $payload = (! $aiReady && $imageBase64 === null) ? $this->parseWithRules($user, $setting, $text) : null;
+        $payload = (! $aiReady && $forcedProfile === null && $imageBase64 === null)
+            ? $this->parseWithRules($user, $setting, $text)
+            : null;
 
         if ($payload !== null) {
             if ($dryRun) {
@@ -152,18 +158,20 @@ class WhatsappBotService
             ];
         }
 
-        // 3. Mode Manajemen Keuangan AI (full read + write DB tools via Function Calling)
+        // 3. Mode Manajemen Keuangan AI (or explicit @alias summon)
         $aiError = null;
-        if ($aiMode === 'finance') {
+        if ($aiMode === 'finance' || $forcedProfile !== null) {
             $effectiveMode = $dryRun ? 'chat' : 'finance';
             $aiResult = $this->aiParser->runAssistant(
                 user: $user,
                 setting: $setting,
                 mode: $effectiveMode,
-                text: $text,
+                text: $effectiveText,
                 imageBase64: $imageBase64,
                 mimeType: $mimeType,
-                rememberMemory: ! $dryRun
+                rememberMemory: ! $dryRun,
+                preferredProfile: $forcedProfile,
+                allowFallback: $forcedProfile === null
             );
 
             if ($aiResult !== null) {
@@ -182,6 +190,7 @@ class WhatsappBotService
                 ])->isNotEmpty();
 
                 $logStatus = ($tx !== null || $usedWrite) ? 'processed' : 'chat';
+                $replyWithModel = $this->appendModelAttribution($aiResult, $forcedProfile !== null);
                 $log = null;
 
                 if (! $dryRun) {
@@ -192,8 +201,9 @@ class WhatsappBotService
                         'raw_message' => $text !== '' ? $text : '[Foto]',
                         'parsed_payload' => [
                             'mode' => 'finance',
+                            'model' => $aiResult['model_alias'],
                             'tools' => $aiResult['used_tools'] ?? [],
-                            'reply' => $aiResult['reply'],
+                            'reply' => $replyWithModel,
                         ],
                         'status' => $logStatus,
                         'transaction_id' => $tx?->id,
@@ -202,7 +212,7 @@ class WhatsappBotService
 
                 return [
                     'status' => $logStatus,
-                    'reply' => $aiResult['reply'],
+                    'reply' => $replyWithModel,
                     'transaction' => $tx,
                     'log' => $log,
                 ];
@@ -250,25 +260,79 @@ class WhatsappBotService
             return '🧹 Memori percakapan AI sementara sudah direset.';
         }
 
+        if (in_array($lower, ['/ai', 'cek ai', 'daftar ai'], true)) {
+            $profiles = $this->aiParser->getAvailableProfiles($user, $setting);
+            if ($profiles->isEmpty()) {
+                return '❌ Belum ada profil model AI aktif. Tambahkan API Key Gemini, Groq (Llama), atau DeepSeek di web `/whatsapp`.';
+            }
+
+            $lines = ['🧠 *Daftar Model AI Aktif*'];
+            foreach ($profiles as $p) {
+                $star = $p->is_default ? ' ★ _(Aktif)_' : '';
+                $vision = $p->supports_vision ? ' · 📷' : '';
+                $lines[] = "• `@{$p->alias}` — *{$p->label}* (`{$p->model}`){$vision}{$star}";
+            }
+            $lines[] = '';
+            $lines[] = 'Ganti default: `/ai <nama>` (contoh: `/ai llama`)';
+            $lines[] = 'Suruh 1x saja: `@<nama> pesanmu` (contoh: `@deepseek analisa laba`)';
+
+            return implode("\n", $lines);
+        }
+
+        if (preg_match('/^\/ai\s+([a-z0-9._-]+)$/i', trim($text), $aiMatch)) {
+            $reqAlias = mb_strtolower($aiMatch[1]);
+            $profiles = $user->aiProfiles()->where('is_active', true)->get();
+            $target = $profiles->first(fn (AiProfile $p) => mb_strtolower($p->alias) === $reqAlias)
+                ?? $profiles->first(fn (AiProfile $p) => mb_strtolower($p->provider) === $reqAlias);
+
+            if (! $target) {
+                $avail = $profiles->pluck('alias')->map(fn ($a) => "`{$a}`")->implode(', ');
+
+                return "❌ Profil AI `{$reqAlias}` belum terdaftar.".($avail !== '' ? " Pilihan tersedia: {$avail}." : ' Tambah dulu di menu `/whatsapp`.');
+            }
+
+            if (empty($target->api_key)) {
+                return "❌ API Key untuk *{$target->label}* masih kosong. Isi dulu di menu `/whatsapp`.";
+            }
+
+            if (! $dryRun) {
+                $user->aiProfiles()->update(['is_default' => false]);
+                $target->update(['is_default' => true]);
+                $settingUpdates = [
+                    'ai_provider' => $target->provider,
+                    'ai_model' => $target->model,
+                    'ai_api_key' => $target->api_key,
+                ];
+                if ($setting->effectiveAiMode() === 'off') {
+                    $settingUpdates['ai_mode'] = 'finance';
+                    $settingUpdates['ai_enabled'] = true;
+                }
+                $setting->update($settingUpdates);
+                $this->aiParser->clearMemory($user);
+            }
+
+            return "✅ Model AI utama sekarang beralih ke *{$target->label}* (`{$target->model}`). Kamu tetap bisa memanggil model lain kapan saja pakai `@nama`.";
+        }
+
         if (in_array($lower, ['/mode', 'cek mode'], true)) {
             $label = match ($setting->effectiveAiMode()) {
-                'finance' => 'Mode Manajemen Keuangan (Baca + Ubah DB)',
-                'chat' => 'Mode Chatbot Biasa (Gemini + Baca DB, Tanpa Log)',
+                'finance' => 'Mode Manajemen Keuangan (AI-First · Baca + Ubah DB)',
+                'chat' => 'Mode Chatbot Biasa (Gemini/AI + Baca DB, Tanpa Log)',
                 default => 'Nonaktif (Hanya Rule Parser)',
             };
+            $activeProfile = $this->aiParser->getAvailableProfiles($user, $setting)->firstWhere('is_default', true);
+            $modelInfo = $activeProfile ? "\n🧠 *Model Utama:* {$activeProfile->label} (`@{$activeProfile->alias}`)" : '';
 
             return implode("\n", [
-                "🤖 *Mode AI Aktif:* {$label}",
-                'Ganti mode kapan saja:',
-                '• `/mode keuangan` — Manajemen Keuangan Penuh',
-                '• `/mode chat` — Chatbot Biasa (Tanpa Log)',
-                '• `/mode off` — Matikan Kedua Mode AI',
-                '• `/reset` — Bersihkan riwayat obrolan sementara',
+                "🤖 *Mode AI Aktif:* {$label}{$modelInfo}",
+                'Ganti mode & model kapan saja:',
+                '• `/mode keuangan` · `/mode chat` · `/mode off`',
+                '• `/ai` (lihat 3 model) · `/ai llama` · `/reset`',
             ]);
         }
 
         if (in_array($lower, ['/mode keuangan', '/mode finance'], true)) {
-            if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
+            if ($this->aiParser->getAvailableProfiles($user, $setting)->isEmpty()) {
                 return '❌ Provider / API Key AI belum diatur di web `/whatsapp`.';
             }
             if (! $dryRun) {
@@ -280,7 +344,7 @@ class WhatsappBotService
         }
 
         if (in_array($lower, ['/mode chat', '/mode chatbot'], true)) {
-            if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
+            if ($this->aiParser->getAvailableProfiles($user, $setting)->isEmpty()) {
                 return '❌ Provider / API Key AI belum diatur di web `/whatsapp`.';
             }
             if (! $dryRun) {
@@ -300,6 +364,53 @@ class WhatsappBotService
         }
 
         return null;
+    }
+
+    /**
+     * Detect per-message "@alias <prompt>" override against user's configured AI profiles.
+     *
+     * @param  Collection<int, AiProfile>  $profiles
+     * @return array{0: ?AiProfile, 1: string}
+     */
+    private function extractForcedAiProfile(string $text, Collection $profiles): array
+    {
+        if ($profiles->isEmpty()) {
+            return [null, $text];
+        }
+
+        if (preg_match('/^@([a-z0-9._-]+)(?:\s+(.*)|$)$/isu', $text, $m)) {
+            $token = mb_strtolower($m[1]);
+            $matched = $profiles->first(fn (AiProfile $p) => mb_strtolower($p->alias) === $token)
+                ?? $profiles->first(fn (AiProfile $p) => mb_strtolower($p->provider) === $token);
+
+            if ($matched) {
+                $remainder = trim((string) ($m[2] ?? ''));
+
+                return [$matched, $remainder !== '' ? $remainder : $text];
+            }
+        }
+
+        return [null, $text];
+    }
+
+    /**
+     * Append a discreet model badge when user called @alias or automatic 429 fallback ran.
+     *
+     * @param  array<string, mixed>  $aiResult
+     */
+    private function appendModelAttribution(array $aiResult, bool $wasForced): string
+    {
+        $reply = (string) ($aiResult['reply'] ?? '');
+
+        if (! empty($aiResult['was_fallback'])) {
+            return $reply."\n\n_⚡ Dialihkan otomatis ke {$aiResult['model_label']} (@{$aiResult['model_alias']})_";
+        }
+
+        if ($wasForced) {
+            return $reply."\n\n_🤖 Dijawab oleh {$aiResult['model_label']} (@{$aiResult['model_alias']})_";
+        }
+
+        return $reply;
     }
 
     /**

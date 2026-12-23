@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AiProfile;
 use App\Services\AiParserService;
 use App\Services\WhatsappBotService;
 use Illuminate\Http\JsonResponse;
@@ -36,6 +37,7 @@ class WhatsappController extends Controller
 
         $wallets = $user->wallets()->where('is_active', true)->get();
         $waLogs = $user->waLogs()->with('transaction.category')->latest()->limit(15)->get();
+        $aiProfiles = $user->aiProfiles()->get();
         $gatewayStatus = $this->fetchGatewayStatus($setting->gateway_url);
 
         return view('whatsapp.index', [
@@ -43,6 +45,7 @@ class WhatsappController extends Controller
             'setting' => $setting,
             'wallets' => $wallets,
             'waLogs' => $waLogs,
+            'aiProfiles' => $aiProfiles,
             'gatewayStatus' => $gatewayStatus,
             'envWebhookSecretConfigured' => ! empty(config('services.whatsapp.webhook_secret')),
         ]);
@@ -100,8 +103,8 @@ class WhatsappController extends Controller
                 Rule::exists('wallets', 'id')->where('user_id', $user->id),
             ],
             'ai_mode' => ['required', Rule::in(['off', 'finance', 'chat'])],
-            'ai_provider' => ['required', Rule::in(['none', 'gemini', 'groq'])],
-            'ai_model' => ['nullable', 'string', 'max:80'],
+            'ai_provider' => ['required', Rule::in(['none', 'gemini', 'groq', 'deepseek', 'openrouter'])],
+            'ai_model' => ['nullable', 'string', 'max:120'],
             'ai_api_key' => ['nullable', 'string', 'max:300'],
             'gateway_url' => ['required', 'url', 'max:180'],
         ]);
@@ -113,7 +116,8 @@ class WhatsappController extends Controller
             ->values()
             ->all();
 
-        $aiMode = $validated['ai_provider'] === 'none' ? 'off' : $validated['ai_mode'];
+        $hasActiveProfile = $user->aiProfiles()->where('is_active', true)->get()->contains(fn (AiProfile $p) => ! empty($p->api_key));
+        $aiMode = ($validated['ai_provider'] === 'none' && ! $hasActiveProfile) ? 'off' : $validated['ai_mode'];
 
         $updates = [
             'allowed_numbers' => $allowed,
@@ -127,18 +131,227 @@ class WhatsappController extends Controller
 
         if ($request->boolean('clear_api_key')) {
             $updates['ai_api_key'] = null;
-            $updates['ai_mode'] = 'off';
-            $updates['ai_enabled'] = false;
+            if (! $hasActiveProfile) {
+                $updates['ai_mode'] = 'off';
+                $updates['ai_enabled'] = false;
+            }
         } elseif (! empty(trim((string) ($validated['ai_api_key'] ?? '')))) {
             $updates['ai_api_key'] = trim((string) $validated['ai_api_key']);
         }
 
         $setting->update($updates);
+        $this->syncDefaultProfileFromSettings($user, $setting);
         $aiParser->clearMemory($user);
 
         return redirect()
             ->route('whatsapp.index')
             ->with('status_wa', 'Pengaturan Bot WhatsApp & Mode AI berhasil disimpan.');
+    }
+
+    public function storeProfile(Request $request, AiParserService $aiParser): RedirectResponse
+    {
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'alias' => [
+                'required',
+                'string',
+                'max:32',
+                'regex:/^[a-zA-Z0-9._-]+$/',
+                Rule::unique('ai_profiles', 'alias')->where('user_id', $user->id),
+            ],
+            'label' => ['required', 'string', 'max:80'],
+            'provider' => ['required', Rule::in(['gemini', 'groq', 'deepseek', 'openrouter'])],
+            'model' => ['required', 'string', 'max:120'],
+            'api_key' => ['required', 'string', 'max:300'],
+            'make_default' => ['nullable', 'boolean'],
+        ], [
+            'alias.unique' => 'Alias @ tersebut sudah dipakai profil model lain.',
+            'alias.regex' => 'Alias hanya boleh huruf, angka, titik, garis bawah, atau strip (tanpa spasi/@).',
+            'api_key.required' => 'API Key untuk model ini wajib diisi.',
+        ]);
+
+        $hasAnyProfile = $user->aiProfiles()->exists();
+        $makeDefault = $request->boolean('make_default') || ! $hasAnyProfile;
+
+        if ($makeDefault) {
+            $user->aiProfiles()->update(['is_default' => false]);
+        }
+
+        $profile = AiProfile::create([
+            'user_id' => $user->id,
+            'alias' => mb_strtolower(trim($validated['alias'])),
+            'label' => trim($validated['label']),
+            'provider' => $validated['provider'],
+            'model' => trim($validated['model']),
+            'api_key' => trim($validated['api_key']),
+            'supports_vision' => AiProfile::providerSupportsVision($validated['provider']),
+            'is_default' => $makeDefault,
+            'is_active' => true,
+            'sort_order' => ((int) $user->aiProfiles()->max('sort_order')) + 1,
+        ]);
+
+        if ($makeDefault) {
+            $this->syncSettingsFromDefaultProfile($user, $profile);
+        }
+        $aiParser->clearMemory($user);
+
+        return redirect()
+            ->route('whatsapp.index')
+            ->with('status_wa', "Profil AI \"{$profile->label}\" (@{$profile->alias}) berhasil ditambahkan.");
+    }
+
+    public function updateProfile(Request $request, AiProfile $aiProfile, AiParserService $aiParser): RedirectResponse
+    {
+        $user = $request->user();
+        if ($aiProfile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'alias' => [
+                'required',
+                'string',
+                'max:32',
+                'regex:/^[a-zA-Z0-9._-]+$/',
+                Rule::unique('ai_profiles', 'alias')->where('user_id', $user->id)->ignore($aiProfile->id),
+            ],
+            'label' => ['required', 'string', 'max:80'],
+            'provider' => ['required', Rule::in(['gemini', 'groq', 'deepseek', 'openrouter'])],
+            'model' => ['required', 'string', 'max:120'],
+            'api_key' => ['nullable', 'string', 'max:300'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+
+        $updates = [
+            'alias' => mb_strtolower(trim($validated['alias'])),
+            'label' => trim($validated['label']),
+            'provider' => $validated['provider'],
+            'model' => trim($validated['model']),
+            'supports_vision' => AiProfile::providerSupportsVision($validated['provider']),
+            'is_active' => $request->has('is_active') ? $request->boolean('is_active') : $aiProfile->is_active,
+        ];
+
+        if (! empty(trim((string) ($validated['api_key'] ?? '')))) {
+            $updates['api_key'] = trim((string) $validated['api_key']);
+        }
+
+        $aiProfile->update($updates);
+
+        if ($aiProfile->is_default) {
+            $this->syncSettingsFromDefaultProfile($user, $aiProfile->fresh() ?? $aiProfile);
+        }
+        $aiParser->clearMemory($user);
+
+        return redirect()
+            ->route('whatsapp.index')
+            ->with('status_wa', "Profil AI \"{$aiProfile->label}\" (@{$aiProfile->alias}) diperbarui.");
+    }
+
+    public function setDefaultProfile(Request $request, AiProfile $aiProfile, AiParserService $aiParser): RedirectResponse
+    {
+        $user = $request->user();
+        if ($aiProfile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $user->aiProfiles()->update(['is_default' => false]);
+        $aiProfile->update(['is_default' => true, 'is_active' => true]);
+        $this->syncSettingsFromDefaultProfile($user, $aiProfile);
+        $aiParser->clearMemory($user);
+
+        return redirect()
+            ->route('whatsapp.index')
+            ->with('status_wa', "Model AI utama dipindahkan ke \"{$aiProfile->label}\" (@{$aiProfile->alias}).");
+    }
+
+    public function destroyProfile(Request $request, AiProfile $aiProfile, AiParserService $aiParser): RedirectResponse
+    {
+        $user = $request->user();
+        if ($aiProfile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $wasDefault = $aiProfile->is_default;
+        $label = $aiProfile->label;
+        $aiProfile->delete();
+
+        if ($wasDefault) {
+            $next = $user->aiProfiles()->where('is_active', true)->first();
+            if ($next) {
+                $next->update(['is_default' => true]);
+                $this->syncSettingsFromDefaultProfile($user, $next);
+            }
+        }
+        $aiParser->clearMemory($user);
+
+        return redirect()
+            ->route('whatsapp.index')
+            ->with('status_wa', "Profil AI \"{$label}\" dihapus.");
+    }
+
+    private function syncDefaultProfileFromSettings(\App\Models\User $user, \App\Models\WhatsappSetting $setting): void
+    {
+        if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
+            return;
+        }
+
+        $default = $user->aiProfiles()->where('is_default', true)->first();
+        $modelName = $setting->ai_model ?: ($setting->ai_provider === 'groq' ? 'llama-3.3-70b-versatile' : 'gemini-3.5-flash-lite');
+
+        if ($default) {
+            $default->update([
+                'provider' => $setting->ai_provider,
+                'model' => $modelName,
+                'api_key' => $setting->ai_api_key,
+                'supports_vision' => AiProfile::providerSupportsVision($setting->ai_provider),
+            ]);
+
+            return;
+        }
+
+        $alias = match ($setting->ai_provider) {
+            'groq' => 'llama',
+            'deepseek' => 'deepseek',
+            'openrouter' => 'openrouter',
+            default => 'gemini',
+        };
+
+        AiProfile::updateOrCreate(
+            ['user_id' => $user->id, 'alias' => $alias],
+            [
+                'label' => match ($setting->ai_provider) {
+                    'groq' => 'Llama 3.3 (Groq)',
+                    'deepseek' => 'DeepSeek V4.1 Flash',
+                    'openrouter' => 'OpenRouter AI',
+                    default => 'Gemini 3.5 Flash Lite',
+                },
+                'provider' => $setting->ai_provider,
+                'model' => $modelName,
+                'api_key' => $setting->ai_api_key,
+                'supports_vision' => AiProfile::providerSupportsVision($setting->ai_provider),
+                'is_default' => true,
+                'is_active' => true,
+                'sort_order' => 1,
+            ]
+        );
+    }
+
+    private function syncSettingsFromDefaultProfile(\App\Models\User $user, AiProfile $profile): void
+    {
+        $setting = $user->whatsappSetting()->firstOrCreate(['user_id' => $user->id]);
+        $updates = [
+            'ai_provider' => $profile->provider,
+            'ai_model' => $profile->model,
+            'ai_api_key' => $profile->api_key,
+        ];
+
+        if ($setting->effectiveAiMode() === 'off') {
+            $updates['ai_mode'] = 'finance';
+            $updates['ai_enabled'] = true;
+        }
+
+        $setting->update($updates);
     }
 
     public function testSimulator(Request $request, WhatsappBotService $bot): RedirectResponse

@@ -62,6 +62,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/whatsapp/disconnect', [WhatsappController::class, 'disconnectGateway'])->name('whatsapp.disconnect');
     Route::put('/whatsapp/settings', [WhatsappController::class, 'updateSettings'])->name('whatsapp.settings.update');
     Route::post('/whatsapp/simulate', [WhatsappController::class, 'testSimulator'])->name('whatsapp.simulate');
+    Route::post('/whatsapp/profiles', [WhatsappController::class, 'storeProfile'])->name('whatsapp.profiles.store');
+    Route::put('/whatsapp/profiles/{aiProfile}', [WhatsappController::class, 'updateProfile'])->name('whatsapp.profiles.update');
+    Route::post('/whatsapp/profiles/{aiProfile}/default', [WhatsappController::class, 'setDefaultProfile'])->name('whatsapp.profiles.default');
+    Route::delete('/whatsapp/profiles/{aiProfile}', [WhatsappController::class, 'destroyProfile'])->name('whatsapp.profiles.destroy');
 
     Route::post('/logout', [LoginController::class, 'logout'])->name('logout');
 });

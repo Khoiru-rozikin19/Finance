@@ -666,6 +666,38 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    // Multi-Model AI Profiles Presets & Edit Dialog
+    document.querySelectorAll('[data-ai-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('ai-profile-create-dialog');
+            if (!dialog) return;
+            document.getElementById('apc-alias').value = btn.dataset.alias || '';
+            document.getElementById('apc-label').value = btn.dataset.label || '';
+            document.getElementById('apc-provider').value = btn.dataset.provider || 'groq';
+            document.getElementById('apc-model').value = btn.dataset.model || '';
+            const keyEl = document.getElementById('apc-key');
+            if (keyEl) keyEl.value = '';
+            dialog.showModal();
+            keyEl?.focus();
+        });
+    });
+
+    document.querySelectorAll('[data-edit-ai-profile]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const dialog = document.getElementById('ai-profile-edit-dialog');
+            const form = document.getElementById('ai-profile-edit-form');
+            if (!dialog || !form) return;
+            form.action = btn.dataset.action || '';
+            document.getElementById('ape-alias').value = btn.dataset.alias || '';
+            document.getElementById('ape-label').value = btn.dataset.label || '';
+            document.getElementById('ape-provider').value = btn.dataset.provider || 'groq';
+            document.getElementById('ape-model').value = btn.dataset.model || '';
+            document.getElementById('ape-key').value = '';
+            document.getElementById('ape-active').checked = btn.dataset.active === '1';
+            dialog.showModal();
+        });
+    });
+
     // 12. WhatsApp Control Panel (/whatsapp): quick sample fill & live QR polling
     document.querySelectorAll('[data-wa-fill]').forEach((btn) => {
         btn.addEventListener('click', () => {

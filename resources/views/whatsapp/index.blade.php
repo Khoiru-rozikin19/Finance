@@ -239,7 +239,9 @@
                                 <select id="wa-ai-provider" name="ai_provider" class="m3-input min-h-10 py-2 text-sm">
                                     <option value="none" {{ old('ai_provider', $setting->ai_provider) === 'none' ? 'selected' : '' }}>Tidak Aktif (Rule Parser Saja)</option>
                                     <option value="gemini" {{ old('ai_provider', $setting->ai_provider) === 'gemini' ? 'selected' : '' }}>Google Gemini (Teks + Foto Struk)</option>
-                                    <option value="groq" {{ old('ai_provider', $setting->ai_provider) === 'groq' ? 'selected' : '' }}>Groq API (Cepat untuk Teks)</option>
+                                    <option value="groq" {{ old('ai_provider', $setting->ai_provider) === 'groq' ? 'selected' : '' }}>Groq Cloud (Llama 3.3 · Cepat)</option>
+                                    <option value="deepseek" {{ old('ai_provider', $setting->ai_provider) === 'deepseek' ? 'selected' : '' }}>DeepSeek API Resmi</option>
+                                    <option value="openrouter" {{ old('ai_provider', $setting->ai_provider) === 'openrouter' ? 'selected' : '' }}>OpenRouter (DeepSeek V4.1 / Multi)</option>
                                 </select>
                             </div>
 
@@ -314,10 +316,82 @@
                         <div class="font-mono-num text-muted">"wifi konter 345rb bca"</div>
                     </div>
                     <div class="m3-row-card space-y-1">
-                        <div class="font-bold text-blue-700 dark:text-blue-300">Cek Laporan, Undo &amp; Ganti Mode AI</div>
-                        <div class="font-mono-num">"saldo" · "rekap" · "untung" · "batal"</div>
-                        <div class="font-mono-num text-muted">"/mode keuangan" · "/mode chat" · "/mode off" · "/reset"</div>
+                        <div class="font-bold text-blue-700 dark:text-blue-300">Cek Laporan, Undo &amp; Ganti Model AI</div>
+                        <div class="font-mono-num">"saldo" · "cek hutang" · "rekap" · "batal"</div>
+                        <div class="font-mono-num text-muted">"/ai" · "/ai llama" · "@deepseek analisa laba" · "/mode off"</div>
                     </div>
+                </div>
+            </section>
+
+            <!-- Multi-Model AI Profiles Manager (Gemini + Groq Llama 3.3 + DeepSeek V4.1 Flash) -->
+            <section class="m3-tonal-card space-y-4" aria-labelledby="wa-profiles-heading">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                        <h2 id="wa-profiles-heading" class="text-[15.75px] font-bold">Profil Multi-Model AI ({{ $aiProfiles->count() }} Terdaftar)</h2>
+                        <p class="text-[11.5px] text-muted">Simpan beberapa API Key sekaligus (Gemini, Groq Llama 3.3, DeepSeek V4.1 Flash). Panggil lewat <code class="font-mono-num">@nama pesan</code> atau ganti lewat <code class="font-mono-num">/ai nama</code>.</p>
+                    </div>
+                    <button type="button" command="show-modal" commandfor="ai-profile-create-dialog" class="m3-btn-primary text-xs shrink-0">+ Tambah Model AI</button>
+                </div>
+
+                <!-- Quick Presets -->
+                <div class="flex flex-wrap gap-1.5">
+                    <button type="button" data-ai-preset data-alias="gemini" data-label="Gemini 3.5 Flash Lite" data-provider="gemini" data-model="gemini-3.5-flash-lite" class="m3-chip min-h-8 px-2.5 text-[11px]">+ Preset Gemini 3.5 Lite</button>
+                    <button type="button" data-ai-preset data-alias="llama" data-label="Llama 3.3 70B (Groq)" data-provider="groq" data-model="llama-3.3-70b-versatile" class="m3-chip min-h-8 px-2.5 text-[11px]">+ Preset Llama 3.3 (Groq)</button>
+                    <button type="button" data-ai-preset data-alias="deepseek" data-label="DeepSeek V4.1 Flash" data-provider="openrouter" data-model="deepseek/deepseek-v4.1-flash" class="m3-chip min-h-8 px-2.5 text-[11px]">+ Preset DeepSeek V4.1 Flash (OpenRouter)</button>
+                    <button type="button" data-ai-preset data-alias="deepseek" data-label="DeepSeek Flash Resmi" data-provider="deepseek" data-model="deepseek-flash" class="m3-chip min-h-8 px-2.5 text-[11px]">+ Preset DeepSeek Resmi</button>
+                </div>
+
+                <div class="space-y-2.5">
+                    @forelse ($aiProfiles as $prof)
+                        <div class="m3-row-card flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="space-y-0.5 min-w-0">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="px-2 py-0.5 rounded-lg text-[11px] font-bold font-mono-num" style="background-color: var(--primary-container); color: var(--on-primary-container);">
+                                        {{ '@' . $prof->alias }}
+                                    </span>
+                                    <span class="text-xs font-bold">{{ $prof->label }}</span>
+                                    @if ($prof->is_default)
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">★ Model Utama</span>
+                                    @endif
+                                    @if ($prof->supports_vision)
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300">📷 Foto Struk</span>
+                                    @endif
+                                </div>
+                                <div class="text-[11px] text-muted font-mono-num truncate">
+                                    {{ $prof->providerLabel() }} · {{ $prof->model }} · Key: {{ ! empty($prof->api_key) ? 'Terenkripsi ✓' : 'Kosong' }}
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                                @if (! $prof->is_default)
+                                    <form method="POST" action="{{ route('whatsapp.profiles.default', $prof) }}">
+                                        @csrf
+                                        <button type="submit" class="m3-btn-tonal min-h-8 px-3 py-1 text-[11px]">Jadikan Utama</button>
+                                    </form>
+                                @endif
+                                <button
+                                    type="button"
+                                    data-edit-ai-profile
+                                    data-action="{{ route('whatsapp.profiles.update', $prof) }}"
+                                    data-alias="{{ $prof->alias }}"
+                                    data-label="{{ $prof->label }}"
+                                    data-provider="{{ $prof->provider }}"
+                                    data-model="{{ $prof->model }}"
+                                    data-active="{{ $prof->is_active ? '1' : '0' }}"
+                                    class="m3-chip min-h-8 px-3 text-[11px]"
+                                >Edit</button>
+                                <form method="POST" action="{{ route('whatsapp.profiles.destroy', $prof) }}">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit" class="m3-chip min-h-8 px-2.5 text-[11px] text-rose-700 dark:text-rose-400 border-rose-500/30" onclick="return confirm('Hapus profil AI {{ $prof->label }}?')">Hapus</button>
+                                </form>
+                            </div>
+                        </div>
+                    @empty
+                        <div class="m3-row-card text-xs text-muted text-center py-5">
+                            Belum ada profil multi-model tersimpan. Klik salah satu tombol <strong>+ Preset</strong> atau <strong>+ Tambah Model AI</strong> di atas.
+                        </div>
+                    @endforelse
                 </div>
             </section>
         </div>
@@ -386,4 +460,127 @@
         </div>
     </section>
 </div>
+@endsection
+
+@section('dialogs')
+    <!-- Dialog: Add AI Profile -->
+    <dialog id="ai-profile-create-dialog" closedby="any" class="app-dialog" aria-labelledby="ap-create-title">
+        <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <h1 id="ap-create-title" class="text-base font-bold">Tambah Profil Model AI</h1>
+                    <p class="text-xs text-muted mt-0.5">Panggil di WA via <code class="font-mono-num">@alias pesan</code> atau ganti default via <code class="font-mono-num">/ai alias</code>.</p>
+                </div>
+                <form method="dialog">
+                    <button type="submit" aria-label="Tutup form tambah model AI" class="m3-icon-btn border border-[var(--outline-variant)]">✕</button>
+                </form>
+            </div>
+
+            <form method="POST" action="{{ route('whatsapp.profiles.store') }}" class="space-y-3" data-validate-form>
+                @csrf
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="apc-alias" class="block text-xs font-semibold mb-1">Alias Panggilan WA <span aria-hidden="true">*</span></label>
+                        <input id="apc-alias" name="alias" type="text" required placeholder="llama / deepseek / gemini" autocorrect="off" autocapitalize="none" spellcheck="false" class="m3-input min-h-10 py-2 text-sm font-mono-num lowercase">
+                    </div>
+                    <div>
+                        <label for="apc-label" class="block text-xs font-semibold mb-1">Nama Tampilan <span aria-hidden="true">*</span></label>
+                        <input id="apc-label" name="label" type="text" required placeholder="Llama 3.3 (Groq)" class="m3-input min-h-10 py-2 text-sm">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="apc-provider" class="block text-xs font-semibold mb-1">Provider API</label>
+                        <select id="apc-provider" name="provider" class="m3-input min-h-10 py-2 text-sm">
+                            <option value="groq">Groq Cloud (Llama 3.3 · Qwen · dll.)</option>
+                            <option value="gemini">Google Gemini (Teks + Foto Struk)</option>
+                            <option value="openrouter">OpenRouter (DeepSeek V4.1 / Multi)</option>
+                            <option value="deepseek">DeepSeek API Resmi</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="apc-model" class="block text-xs font-semibold mb-1">ID Model API <span aria-hidden="true">*</span></label>
+                        <input id="apc-model" name="model" type="text" required placeholder="llama-3.3-70b-versatile" autocorrect="off" autocapitalize="none" spellcheck="false" class="m3-input min-h-10 py-2 text-sm font-mono-num">
+                    </div>
+                </div>
+
+                <div>
+                    <label for="apc-key" class="block text-xs font-semibold mb-1">API Key Provider <span aria-hidden="true">*</span></label>
+                    <input id="apc-key" name="api_key" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-lpignore="true" placeholder="Tempel API Key (gsk_... / AIza... / sk-...)" class="m3-input min-h-10 py-2 text-sm font-mono-num masked-secret">
+                </div>
+
+                <label class="flex items-center gap-2 text-xs font-medium cursor-pointer pt-1">
+                    <input type="checkbox" name="make_default" value="1" class="w-4 h-4 accent-[var(--primary)]">
+                    <span>Langsung jadikan model utama sekarang</span>
+                </label>
+
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" data-close-dialog class="m3-chip px-4">Batal</button>
+                    <button type="submit" class="m3-btn-primary">Simpan Profil AI</button>
+                </div>
+            </form>
+        </div>
+    </dialog>
+
+    <!-- Dialog: Edit AI Profile -->
+    <dialog id="ai-profile-edit-dialog" closedby="any" class="app-dialog" aria-labelledby="ap-edit-title">
+        <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <h1 id="ap-edit-title" class="text-base font-bold">Ubah Profil Model AI</h1>
+                    <p class="text-xs text-muted mt-0.5">Kosongkan API Key jika tidak ingin mengganti key lama.</p>
+                </div>
+                <form method="dialog">
+                    <button type="submit" aria-label="Tutup edit model AI" class="m3-icon-btn border border-[var(--outline-variant)]">✕</button>
+                </form>
+            </div>
+
+            <form id="ai-profile-edit-form" method="POST" action="" class="space-y-3" data-validate-form>
+                @csrf
+                @method('PUT')
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="ape-alias" class="block text-xs font-semibold mb-1">Alias Panggilan WA <span aria-hidden="true">*</span></label>
+                        <input id="ape-alias" name="alias" type="text" required autocorrect="off" autocapitalize="none" spellcheck="false" class="m3-input min-h-10 py-2 text-sm font-mono-num lowercase">
+                    </div>
+                    <div>
+                        <label for="ape-label" class="block text-xs font-semibold mb-1">Nama Tampilan <span aria-hidden="true">*</span></label>
+                        <input id="ape-label" name="label" type="text" required class="m3-input min-h-10 py-2 text-sm">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="ape-provider" class="block text-xs font-semibold mb-1">Provider API</label>
+                        <select id="ape-provider" name="provider" class="m3-input min-h-10 py-2 text-sm">
+                            <option value="groq">Groq Cloud</option>
+                            <option value="gemini">Google Gemini</option>
+                            <option value="openrouter">OpenRouter</option>
+                            <option value="deepseek">DeepSeek API Resmi</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="ape-model" class="block text-xs font-semibold mb-1">ID Model API <span aria-hidden="true">*</span></label>
+                        <input id="ape-model" name="model" type="text" required autocorrect="off" autocapitalize="none" spellcheck="false" class="m3-input min-h-10 py-2 text-sm font-mono-num">
+                    </div>
+                </div>
+
+                <div>
+                    <label for="ape-key" class="block text-xs font-semibold mb-1">API Key Baru (Opsional)</label>
+                    <input id="ape-key" name="api_key" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-lpignore="true" placeholder="•••••••••••••••••••• (biarkan kosong jika tetap)" class="m3-input min-h-10 py-2 text-sm font-mono-num masked-secret">
+                </div>
+
+                <label class="flex items-center gap-2 text-xs font-medium cursor-pointer pt-1">
+                    <input id="ape-active" type="checkbox" name="is_active" value="1" class="w-4 h-4 accent-[var(--primary)]">
+                    <span>Profil AI ini aktif</span>
+                </label>
+
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" data-close-dialog class="m3-chip px-4">Batal</button>
+                    <button type="submit" class="m3-btn-primary">Simpan Perubahan</button>
+                </div>
+            </form>
+        </div>
+    </dialog>
 @endsection

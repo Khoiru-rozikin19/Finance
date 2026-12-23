@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AiProfile;
 use App\Models\User;
 use App\Models\WhatsappSetting;
 use Carbon\CarbonImmutable;
@@ -13,6 +14,8 @@ use Throwable;
 class AiParserService
 {
     private ?string $lastError = null;
+
+    private bool $lastQuotaOrNetworkError = false;
 
     public function __construct(
         private readonly AiDatabaseToolsService $tools,
@@ -31,11 +34,58 @@ class AiParserService
     }
 
     /**
-     * Run multi-turn tool-enabled AI assistant in either:
-     *  - 'finance': full Read + Write database tools
-     *  - 'chat': general Gemini chatbot with Read-Only database tools (zero DB logging)
+     * Resolve active configured AI profiles for the user, with backward-compatible
+     * fallback to legacy single-key fields in whatsapp_settings.
      *
-     * @return array{reply: string, transaction_id: ?int, used_tools: list<string>}|null
+     * @return \Illuminate\Support\Collection<int, AiProfile>
+     */
+    public function getAvailableProfiles(User $user, WhatsappSetting $setting): \Illuminate\Support\Collection
+    {
+        $profiles = $user->aiProfiles()
+            ->where('is_active', true)
+            ->get()
+            ->filter(fn (AiProfile $p) => ! empty($p->api_key))
+            ->values();
+
+        if ($profiles->isNotEmpty()) {
+            return $profiles;
+        }
+
+        if (! empty($setting->ai_api_key) && $setting->ai_provider !== 'none') {
+            $fallback = new AiProfile([
+                'user_id' => $user->id,
+                'alias' => $setting->ai_provider,
+                'label' => match ($setting->ai_provider) {
+                    'groq' => 'Llama 3.3 (Groq)',
+                    'deepseek' => 'DeepSeek API',
+                    'openrouter' => 'OpenRouter',
+                    default => 'Gemini',
+                },
+                'provider' => $setting->ai_provider,
+                'model' => $setting->ai_model ?: ($setting->ai_provider === 'groq' ? 'llama-3.3-70b-versatile' : 'gemini-3.5-flash-lite'),
+                'api_key' => $setting->ai_api_key,
+                'supports_vision' => AiProfile::providerSupportsVision($setting->ai_provider),
+                'is_default' => true,
+                'is_active' => true,
+            ]);
+
+            return collect([$fallback]);
+        }
+
+        return collect();
+    }
+
+    /**
+     * Run multi-turn tool-enabled AI assistant across Gemini, Groq (Llama), DeepSeek, or OpenRouter.
+     *
+     * @return array{
+     *     reply: string,
+     *     transaction_id: ?int,
+     *     used_tools: list<string>,
+     *     model_label: string,
+     *     model_alias: string,
+     *     was_fallback: bool,
+     * }|null
      */
     public function runAssistant(
         User $user,
@@ -44,9 +94,12 @@ class AiParserService
         string $text,
         ?string $imageBase64 = null,
         string $mimeType = 'image/jpeg',
-        bool $rememberMemory = true
+        bool $rememberMemory = true,
+        ?AiProfile $preferredProfile = null,
+        bool $allowFallback = true
     ): ?array {
         $this->lastError = null;
+        $this->lastQuotaOrNetworkError = false;
         $this->tools->resetTurnTracking();
 
         if ($mode === 'off') {
@@ -55,10 +108,33 @@ class AiParserService
             return null;
         }
 
-        if (empty($setting->ai_api_key) || $setting->ai_provider === 'none') {
-            $this->lastError = 'API Key atau provider AI belum diisi.';
+        $profiles = $this->getAvailableProfiles($user, $setting);
+        if ($profiles->isEmpty()) {
+            $this->lastError = 'Belum ada API Key / profil model AI yang aktif di menu /whatsapp.';
 
             return null;
+        }
+
+        $primary = $preferredProfile ?? ($profiles->firstWhere('is_default', true) ?? $profiles->first());
+        $hasImage = ($imageBase64 !== null && $imageBase64 !== '');
+
+        if ($hasImage && ! $primary->supports_vision) {
+            $visionProfile = $profiles->firstWhere('supports_vision', true);
+            if (! $visionProfile) {
+                $this->lastError = 'Foto struk hanya bisa dibaca oleh Google Gemini. Tambahkan profil Gemini yang aktif di menu /whatsapp.';
+
+                return null;
+            }
+            $primary = $visionProfile;
+        }
+
+        $candidates = collect([$primary]);
+        if ($allowFallback) {
+            foreach ($profiles as $cand) {
+                if ($cand->alias !== $primary->alias && (! $hasImage || $cand->supports_vision)) {
+                    $candidates->push($cand);
+                }
+            }
         }
 
         $allowWrites = ($mode === 'finance');
@@ -68,36 +144,50 @@ class AiParserService
 
         $usedTools = [];
         $replyText = null;
+        $usedProfile = $primary;
+        $wasFallback = false;
 
-        if ($setting->ai_provider === 'gemini') {
-            $replyText = $this->runGeminiLoop(
-                user: $user,
-                setting: $setting,
-                instruction: $instruction,
-                declarations: $declarations,
-                history: $history,
-                text: $text,
-                imageBase64: $imageBase64,
-                mimeType: $mimeType,
-                allowWrites: $allowWrites,
-                usedTools: $usedTools,
-            );
-        } elseif ($setting->ai_provider === 'groq') {
-            if ($imageBase64 !== null) {
-                $this->lastError = 'Groq tidak mendukung gambar/foto struk; pilih Google Gemini.';
+        foreach ($candidates as $index => $profile) {
+            $this->lastError = null;
+            $this->lastQuotaOrNetworkError = false;
+            $attemptTools = [];
 
+            if ($profile->provider === 'gemini') {
+                $replyText = $this->runGeminiLoop(
+                    user: $user,
+                    profile: $profile,
+                    instruction: $instruction,
+                    declarations: $declarations,
+                    history: $history,
+                    text: $text,
+                    imageBase64: $imageBase64,
+                    mimeType: $mimeType,
+                    allowWrites: $allowWrites,
+                    usedTools: $attemptTools,
+                );
+            } else {
+                $replyText = $this->runOpenAiCompatibleLoop(
+                    user: $user,
+                    profile: $profile,
+                    instruction: $instruction,
+                    declarations: $declarations,
+                    history: $history,
+                    text: $text,
+                    allowWrites: $allowWrites,
+                    usedTools: $attemptTools,
+                );
+            }
+
+            if ($replyText !== null && trim($replyText) !== '') {
+                $usedTools = $attemptTools;
+                $usedProfile = $profile;
+                $wasFallback = $index > 0;
+                break;
+            }
+
+            if (! $this->lastQuotaOrNetworkError || ! $allowFallback) {
                 return null;
             }
-            $replyText = $this->runGroqLoop(
-                user: $user,
-                setting: $setting,
-                instruction: $instruction,
-                declarations: $declarations,
-                history: $history,
-                text: $text,
-                allowWrites: $allowWrites,
-                usedTools: $usedTools,
-            );
         }
 
         if ($replyText === null || trim($replyText) === '') {
@@ -113,6 +203,9 @@ class AiParserService
             'reply' => trim($replyText),
             'transaction_id' => $this->tools->getLastTouchedTransactionId(),
             'used_tools' => array_values(array_unique($usedTools)),
+            'model_label' => $usedProfile->label,
+            'model_alias' => $usedProfile->alias,
+            'was_fallback' => $wasFallback,
         ];
     }
 
@@ -173,7 +266,7 @@ PROMPT;
      */
     private function runGeminiLoop(
         User $user,
-        WhatsappSetting $setting,
+        AiProfile $profile,
         string $instruction,
         array $declarations,
         array $history,
@@ -183,8 +276,8 @@ PROMPT;
         bool $allowWrites,
         array &$usedTools
     ): ?string {
-        $model = $setting->ai_model ?: 'gemini-3.5-flash-lite';
-        $apiKey = trim((string) $setting->ai_api_key);
+        $model = $profile->model ?: 'gemini-3.5-flash-lite';
+        $apiKey = trim((string) $profile->api_key);
         $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key=".urlencode($apiKey);
 
         $contents = [];
@@ -221,14 +314,17 @@ PROMPT;
                     ],
                 ]);
             } catch (Throwable $e) {
+                $this->lastQuotaOrNetworkError = true;
                 $this->lastError = 'Gagal terhubung ke API Gemini: '.$e->getMessage();
 
                 return null;
             }
 
             if (! $response->successful()) {
+                $status = $response->status();
+                $this->lastQuotaOrNetworkError = in_array($status, [429, 500, 502, 503, 504], true);
                 $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
-                $this->lastError = "Gemini HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 180);
+                $this->lastError = "Gemini HTTP {$status}: ".mb_substr($apiMessage, 0, 180);
 
                 return null;
             }
@@ -297,9 +393,17 @@ PROMPT;
      * @param  list<array{role: string, text: string}>  $history
      * @param  list<string>  $usedTools
      */
-    private function runGroqLoop(
+    /**
+     * Unified OpenAI-compatible Chat Completions + Function Calling loop
+     * supporting Groq (Llama 3.3), DeepSeek API, and OpenRouter (DeepSeek V4.1 Flash, etc.).
+     *
+     * @param  list<array<string, mixed>>  $declarations
+     * @param  list<array{role: string, text: string}>  $history
+     * @param  list<string>  $usedTools
+     */
+    private function runOpenAiCompatibleLoop(
         User $user,
-        WhatsappSetting $setting,
+        AiProfile $profile,
         string $instruction,
         array $declarations,
         array $history,
@@ -307,7 +411,21 @@ PROMPT;
         bool $allowWrites,
         array &$usedTools
     ): ?string {
-        $model = $setting->ai_model ?: 'llama-3.3-70b-versatile';
+        [$endpoint, $defaultModel, $extraHeaders] = match ($profile->provider) {
+            'deepseek' => ['https://api.deepseek.com/v1/chat/completions', 'deepseek-flash', []],
+            'openrouter' => [
+                'https://openrouter.ai/api/v1/chat/completions',
+                'deepseek/deepseek-v4.1-flash',
+                [
+                    'HTTP-Referer' => (string) config('app.url', 'https://finance.arizan.my.id'),
+                    'X-Title' => 'FinBot Ledger',
+                ],
+            ],
+            default => ['https://api.groq.com/openai/v1/chat/completions', 'llama-3.3-70b-versatile', []],
+        };
+
+        $model = $profile->model ?: $defaultModel;
+        $providerName = $profile->providerLabel();
         $openAiTools = array_map(fn ($d) => [
             'type' => 'function',
             'function' => [
@@ -328,24 +446,30 @@ PROMPT;
 
         for ($round = 0; $round < 12; $round++) {
             try {
-                $response = Http::timeout(25)
-                    ->withToken(trim((string) $setting->ai_api_key))
-                    ->post('https://api.groq.com/openai/v1/chat/completions', [
-                        'model' => $model,
-                        'temperature' => $allowWrites ? 0.15 : 0.6,
-                        'tools' => $openAiTools,
-                        'tool_choice' => 'auto',
-                        'messages' => $messages,
-                    ]);
+                $pending = Http::timeout(25)->withToken(trim((string) $profile->api_key));
+                if ($extraHeaders !== []) {
+                    $pending = $pending->withHeaders($extraHeaders);
+                }
+
+                $response = $pending->post($endpoint, [
+                    'model' => $model,
+                    'temperature' => $allowWrites ? 0.15 : 0.6,
+                    'tools' => $openAiTools,
+                    'tool_choice' => 'auto',
+                    'messages' => $messages,
+                ]);
             } catch (Throwable $e) {
-                $this->lastError = 'Gagal terhubung ke API Groq: '.$e->getMessage();
+                $this->lastQuotaOrNetworkError = true;
+                $this->lastError = "Gagal terhubung ke API {$providerName}: ".$e->getMessage();
 
                 return null;
             }
 
             if (! $response->successful()) {
+                $status = $response->status();
+                $this->lastQuotaOrNetworkError = in_array($status, [429, 500, 502, 503, 504], true);
                 $apiMessage = (string) data_get($response->json(), 'error.message', $response->reason());
-                $this->lastError = "Groq HTTP {$response->status()}: ".mb_substr($apiMessage, 0, 180);
+                $this->lastError = "{$providerName} HTTP {$status}: ".mb_substr($apiMessage, 0, 180);
 
                 return null;
             }

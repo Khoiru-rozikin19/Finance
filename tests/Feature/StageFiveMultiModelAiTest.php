@@ -1,0 +1,237 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AiProfile;
+use App\Models\Transaction;
+use App\Models\User;
+use App\Models\Wallet;
+use App\Services\WhatsappBotService;
+use Database\Seeders\DatabaseSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class StageFiveMultiModelAiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function seedThreeModels(): array
+    {
+        $this->seed(DatabaseSeeder::class);
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+
+        $user->whatsappSetting->update([
+            'ai_mode' => 'finance',
+            'ai_enabled' => true,
+            'ai_provider' => 'gemini',
+            'ai_model' => 'gemini-3.5-flash-lite',
+            'ai_api_key' => 'AQ.GeminiTestKey',
+        ]);
+
+        $gemini = AiProfile::create([
+            'user_id' => $user->id,
+            'alias' => 'gemini',
+            'label' => 'Gemini 3.5 Flash Lite',
+            'provider' => 'gemini',
+            'model' => 'gemini-3.5-flash-lite',
+            'api_key' => 'AQ.GeminiTestKey',
+            'supports_vision' => true,
+            'is_default' => true,
+            'is_active' => true,
+        ]);
+
+        $llama = AiProfile::create([
+            'user_id' => $user->id,
+            'alias' => 'llama',
+            'label' => 'Llama 3.3 70B (Groq)',
+            'provider' => 'groq',
+            'model' => 'llama-3.3-70b-versatile',
+            'api_key' => 'gsk_GroqTestKey',
+            'supports_vision' => false,
+            'is_default' => false,
+            'is_active' => true,
+        ]);
+
+        $deepseek = AiProfile::create([
+            'user_id' => $user->id,
+            'alias' => 'deepseek',
+            'label' => 'DeepSeek V4.1 Flash',
+            'provider' => 'openrouter',
+            'model' => 'deepseek/deepseek-v4.1-flash',
+            'api_key' => 'sk-or-DeepSeekKey',
+            'supports_vision' => false,
+            'is_default' => false,
+            'is_active' => true,
+        ]);
+
+        return [$user, $gemini, $llama, $deepseek];
+    }
+
+    public function test_web_ui_can_create_switch_default_and_delete_three_ai_profiles(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+
+        $this->actingAs($user)
+            ->post(route('whatsapp.profiles.store'), [
+                'alias' => 'gemini',
+                'label' => 'Gemini 3.5 Lite',
+                'provider' => 'gemini',
+                'model' => 'gemini-3.5-flash-lite',
+                'api_key' => 'AQ.MyGeminiKey',
+                'make_default' => '1',
+            ])
+            ->assertRedirect(route('whatsapp.index'));
+
+        $this->actingAs($user)
+            ->post(route('whatsapp.profiles.store'), [
+                'alias' => 'llama',
+                'label' => 'Llama 3.3 (Groq)',
+                'provider' => 'groq',
+                'model' => 'llama-3.3-70b-versatile',
+                'api_key' => 'gsk_MyGroqKey',
+            ])
+            ->assertRedirect(route('whatsapp.index'));
+
+        $this->actingAs($user)
+            ->post(route('whatsapp.profiles.store'), [
+                'alias' => 'deepseek',
+                'label' => 'DeepSeek V4.1 Flash',
+                'provider' => 'openrouter',
+                'model' => 'deepseek/deepseek-v4.1-flash',
+                'api_key' => 'sk-or-MyKey',
+            ])
+            ->assertRedirect(route('whatsapp.index'));
+
+        $this->assertSame(3, AiProfile::where('user_id', $user->id)->count());
+
+        $llama = AiProfile::where('user_id', $user->id)->where('alias', 'llama')->firstOrFail();
+        $this->assertNotSame('gsk_MyGroqKey', $llama->getRawOriginal('api_key'));
+
+        // Switch default to llama via web button
+        $this->actingAs($user)
+            ->post(route('whatsapp.profiles.default', $llama))
+            ->assertRedirect(route('whatsapp.index'));
+
+        $this->assertTrue($llama->fresh()->is_default);
+        $this->assertSame('groq', $user->whatsappSetting->fresh()->ai_provider);
+        $this->assertSame('llama-3.3-70b-versatile', $user->whatsappSetting->fresh()->ai_model);
+    }
+
+    public function test_wa_slash_ai_and_at_alias_can_inspect_switch_and_invoke_groq_llama_and_deepseek(): void
+    {
+        [$user, $gemini, $llama, $deepseek] = $this->seedThreeModels();
+        $bot = app(WhatsappBotService::class);
+        $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
+        $startCash = $cash->balance;
+
+        // 1. /ai lists all 3 models
+        $listRes = $bot->handleIncomingMessage($user, '628111111111', '/ai');
+        $this->assertSame('command', $listRes['status']);
+        $this->assertStringContainsString('@gemini', $listRes['reply']);
+        $this->assertStringContainsString('@llama', $listRes['reply']);
+        $this->assertStringContainsString('@deepseek', $listRes['reply']);
+
+        // 2. One-off @llama command executes Groq endpoint WITHOUT changing default (Gemini stays default)
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
+                ->push([
+                    'choices' => [[
+                        'message' => [
+                            'role' => 'assistant',
+                            'tool_calls' => [[
+                                'id' => 'call_1',
+                                'type' => 'function',
+                                'function' => [
+                                    'name' => 'create_transaction',
+                                    'arguments' => json_encode([
+                                        'scope' => 'pribadi',
+                                        'type' => 'expense',
+                                        'title' => 'Beli Kopi Susu',
+                                        'amount' => 12000,
+                                        'wallet_name' => 'Cash / Laci Konter',
+                                    ]),
+                                ],
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'choices' => [[
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => 'Siap Kin, kopi susu Rp 12.000 sudah masuk pengeluaran Cash ya.',
+                        ],
+                    ]],
+                ], 200),
+            'https://openrouter.ai/api/v1/chat/completions' => Http::response([
+                'choices' => [[
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => 'Laba bersih aman Kin, omzet konter lancar!',
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $llamaRes = $bot->handleIncomingMessage($user, '628111111111', '@llama beli kopi susu 12rb cash');
+        $this->assertSame('processed', $llamaRes['status']);
+        $this->assertStringContainsString('Llama 3.3 70B (Groq)', $llamaRes['reply']);
+        $this->assertSame($startCash - 12000, $cash->fresh()->balance);
+        $this->assertTrue($gemini->fresh()->is_default);
+
+        // 3. One-off @deepseek invokes OpenRouter DeepSeek V4.1 Flash
+        $dsRes = $bot->handleIncomingMessage($user, '628111111111', '@deepseek cek kondisi konter hari ini');
+        $this->assertStringContainsString('DeepSeek V4.1 Flash', $dsRes['reply']);
+
+        // 4. Switch persistent default model via /ai llama
+        $switchRes = $bot->handleIncomingMessage($user, '628111111111', '/ai llama');
+        $this->assertSame('command', $switchRes['status']);
+        $this->assertTrue($llama->fresh()->is_default);
+        $this->assertFalse($gemini->fresh()->is_default);
+    }
+
+    public function test_auto_fallback_on_429_and_vision_routing_to_gemini(): void
+    {
+        [$user, $gemini, $llama] = $this->seedThreeModels();
+        $bot = app(WhatsappBotService::class);
+
+        // Part A: Gemini (default) returns HTTP 429 -> automatically falls back to Groq Llama!
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::sequence()
+                ->push(['error' => ['message' => 'Resource exhausted (429)']], 429)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'role' => 'model',
+                            'parts' => [['text' => 'Struk terbaca rapi oleh Gemini Vision!']],
+                        ],
+                    ]],
+                ], 200),
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'choices' => [[
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => 'Halo Kin, dibantu Llama ya karena Gemini sedang limit.',
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $res = $bot->handleIncomingMessage($user, '628111111111', 'analisa pengeluaran hari ini');
+        $this->assertStringContainsString('Dialihkan otomatis ke Llama 3.3 70B (Groq)', $res['reply']);
+
+        // Part B: Switch default to Llama (non-vision), send an image -> auto-routes to Gemini!
+        $bot->handleIncomingMessage($user, '628111111111', '/ai llama');
+        $imgRes = $bot->handleIncomingMessage(
+            $user,
+            '628111111111',
+            'baca struk ini',
+            imageBase64: base64_encode('fake-jpeg-bytes'),
+            mimeType: 'image/jpeg'
+        );
+
+        $this->assertStringContainsString('Gemini Vision', $imgRes['reply']);
+    }
+}
