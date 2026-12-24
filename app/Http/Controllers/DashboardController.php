@@ -37,14 +37,31 @@ class DashboardController extends Controller
 
         $totalBalance = (int) $wallets->sum('balance');
         $serverBalance = (int) $wallets->where('is_server_balance', true)->sum('balance');
-        $openReceivable = (int) $user->debts()
+        $openReceivables = $user->debts()
             ->where('type', 'receivable')
-            ->whereIn('status', ['unpaid', 'partial'])
-            ->sum('remaining_amount');
-        $openPayable = (int) $user->debts()
+            ->whereIn('status', ['unpaid', 'partial']);
+        $openReceivable = (int) (clone $openReceivables)->sum('remaining_amount');
+        $openReceivableCount = (clone $openReceivables)->count();
+
+        $openPayables = $user->debts()
             ->where('type', 'payable')
+            ->whereIn('status', ['unpaid', 'partial']);
+        $openPayable = (int) (clone $openPayables)->sum('remaining_amount');
+        $openPayableCount = (clone $openPayables)->count();
+
+        $openDebts = $user->debts()
             ->whereIn('status', ['unpaid', 'partial'])
-            ->sum('remaining_amount');
+            ->where('remaining_amount', '>', 0)
+            ->orderByRaw("CASE WHEN type = 'receivable' THEN 0 ELSE 1 END")
+            ->orderByDesc('remaining_amount')
+            ->limit(5)
+            ->get();
+
+        $activeReminders = $user->orderReminders()
+            ->where('status', 'pending')
+            ->orderBy('scheduled_at')
+            ->limit(5)
+            ->get();
 
         $periodQuery = $user->transactions()
             ->where('transacted_at', '>=', $startAt);
@@ -126,14 +143,6 @@ class DashboardController extends Controller
             ];
         }
 
-        // Latest transactions
-        $transactions = $user->transactions()
-            ->with(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt'])
-            ->when($scope !== 'all', fn ($q) => $q->where('scope', $scope))
-            ->latest('transacted_at')
-            ->limit(15)
-            ->get();
-
         // Latest WA Logs & Actionable Notifications (for the header bell dialog)
         $waLogs = $user->waLogs()
             ->with('transaction.category')
@@ -142,6 +151,7 @@ class DashboardController extends Controller
             ->get();
 
         $waSetting = $user->whatsappSetting;
+        $activeAiProfile = $user->aiProfiles()->where('is_active', true)->orderByDesc('is_default')->first();
         $categories = $user->categories()->get();
         $defaultServerWalletId = $waSetting?->default_server_wallet_id
             ?? $wallets->firstWhere('is_server_balance', true)?->id;
@@ -167,7 +177,7 @@ class DashboardController extends Controller
             $notifications->push([
                 'level' => 'info',
                 'title' => 'Bot WhatsApp belum terhubung',
-                'detail' => 'Integrasi Baileys WA akan disiapkan di Tahap 3 setelah fitur web selesai.',
+                'detail' => 'Scan QR Code di menu Bot WhatsApp & AI untuk mengaktifkan pencatatan otomatis.',
             ]);
         }
 
@@ -179,9 +189,11 @@ class DashboardController extends Controller
             'wallets' => $wallets,
             'budgets' => $budgets,
             'cashflow' => $cashflow,
-            'transactions' => $transactions,
+            'openDebts' => $openDebts,
+            'activeReminders' => $activeReminders,
             'waLogs' => $waLogs,
             'waSetting' => $waSetting,
+            'activeAiProfile' => $activeAiProfile,
             'categories' => $categories,
             'defaultServerWalletId' => $defaultServerWalletId,
             'notifications' => $notifications,
@@ -189,7 +201,9 @@ class DashboardController extends Controller
                 'total_balance' => $totalBalance,
                 'server_balance' => $serverBalance,
                 'open_receivable' => $openReceivable,
+                'open_receivable_count' => $openReceivableCount,
                 'open_payable' => $openPayable,
+                'open_payable_count' => $openPayableCount,
                 'income_period' => $incomePeriod,
                 'expense_period' => $expensePeriod,
                 'konter_net_profit' => $konterNetProfit,
@@ -198,6 +212,7 @@ class DashboardController extends Controller
                 'sale_pending_debt_profit' => $salePendingDebtProfit,
                 'receivable_paid_period' => $receivablePaidPeriod,
                 'wa_tx_count' => $waTxCount,
+                'tx_count_period' => $periodTx->count(),
             ],
         ]);
     }

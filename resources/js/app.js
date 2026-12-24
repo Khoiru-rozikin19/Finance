@@ -149,6 +149,15 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!quickSearchResults) return;
         const q = query.trim().toLowerCase();
         const rows = Array.from(document.querySelectorAll('#tx-tbody tr[data-tx-row]'));
+        if (rows.length === 0) {
+            quickSearchResults.innerHTML = q
+                ? `<a href="/transactions?q=${encodeURIComponent(query.trim())}" class="m3-row-card w-full flex items-center justify-between gap-3 text-start hover:border-[var(--primary)] no-underline">
+                        <span class="text-xs font-semibold">Cari "${escapeHtml(query.trim())}" di Riwayat Transaksi</span>
+                        <span class="text-xs font-semibold" style="color: var(--primary);">Buka →</span>
+                   </a>`
+                : '<div class="text-xs text-muted py-3 text-center">Ketik kata kunci lalu tekan Enter untuk mencari di seluruh Riwayat Transaksi.</div>';
+            return;
+        }
         const matches = rows.filter((r) => !q || (r.textContent || '').toLowerCase().includes(q)).slice(0, 6);
 
         if (matches.length === 0) {

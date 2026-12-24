@@ -925,6 +925,55 @@ dialog.drawer-dialog {
     transition: block-size 250ms ease;
 }
 
+/* Dashboard Clean Bento Cards & Grid */
+.dash-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.875rem;
+}
+
+@media (width >= 64rem) {
+    .dash-kpi-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1rem;
+    }
+}
+
+.dash-kpi-card {
+    container: dash-kpi / inline-size;
+    border: 1px solid var(--outline-variant);
+    border-radius: 1.25rem;
+    padding: 1rem 1.125rem;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: 0.5rem;
+    transition: transform 150ms ease, border-color 150ms ease;
+}
+
+.dash-kpi-card:hover {
+    transform: translateY(-1px);
+}
+
+.dash-bar-stage {
+    position: relative;
+    background-image: linear-gradient(to top, color-mix(in srgb, var(--outline-variant) 45%, transparent) 1px, transparent 1px);
+    background-size: 100% 25%;
+}
+
+.dash-wallet-track {
+    inline-size: 100%;
+    block-size: 0.3125rem;
+    border-radius: 9999px;
+    background-color: color-mix(in srgb, var(--primary) 12%, transparent);
+    overflow: hidden;
+}
+
+.dash-wallet-fill {
+    block-size: 100%;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, #2563eb, #0284c7);
+}
+
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
         transition-duration: 0.01ms !important;
