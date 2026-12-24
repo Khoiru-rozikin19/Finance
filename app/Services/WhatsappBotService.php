@@ -274,6 +274,74 @@ class WhatsappBotService
             return '🧹 Memori percakapan AI sementara sudah direset.';
         }
 
+        if (in_array($lower, ['/kode', '/fast', '/shortcut'], true)) {
+            $wallets = $user->wallets()->where('is_active', true)->get();
+            $walletHints = $wallets->map(function (Wallet $w): string {
+                $aliases = collect($w->aliases ?? [])->filter()->implode(', ');
+                if ($w->type === 'cash' && $aliases === '') {
+                    $aliases = 'c, cash';
+                }
+
+                return $aliases !== '' ? "*{$w->name}* (`{$aliases}`)" : "*{$w->name}*";
+            })->implode(' · ');
+
+            $customProds = $user->products()
+                ->whereNotNull('custom_code')
+                ->where('custom_code', '!=', '')
+                ->limit(10)
+                ->get()
+                ->map(fn (Product $p) => "`{$p->custom_code}`")
+                ->implode(', ');
+
+            $lines = [
+                '⚡ *Daftar Kode Fast-Path FinBot (Instan)*',
+            ];
+
+            if ($walletHints !== '') {
+                $lines[] = '';
+                $lines[] = '💳 *Alias Dompet:*';
+                $lines[] = $walletHints;
+            }
+
+            if ($customProds !== '') {
+                $lines[] = '🏷️ *Kode Produk Custom:* '.$customProds;
+            }
+
+            $lines = array_merge($lines, [
+                '',
+                '*1. Jualan & Jasa TF* _(default masuk Cash)_',
+                '• `jual cfc` · `jual cfc d2` · `jual cfc 15k d2`',
+                '• `jual ok 23150, 25k` · `jual ok 23150, 25k d2`',
+                '• `jual d1 15k, 18k` · `tf b 900 910` · `js d2 150k 155k`',
+                '_(Bisa kirim banyak baris sekaligus dalam 1 chat!)_',
+                '',
+                '*2. Kasbon & Pinjam Saldo* _(bisa singkat `kb`)_',
+                '• Produk kode: `kasbon rijal cfc` · `kasbon rijal cfc 15k`',
+                '• Produk bebas/OK: `kasbon rijal ok 23150, 25k`',
+                '• Pakai DP: `kasbon nopa cfc dp 10` · `kasbon andra ok 23150, 25k dp 10k d2`',
+                '• Pinjam tanpa laba: `kasbon rina c 20k` · `kasbon edo d2 50`',
+                '',
+                '*3. Pelunasan & Cicilan* _(default masuk Cash)_',
+                '• Lunas penuh: `eca lunas` · `eca lunas d1` · `rijal lunasin gp`',
+                '• Cicil: `dimas cicil 50` · `dimas cicil 50k d2` · `dimas bayar 28rb b`',
+                '',
+                '*4. Titip Saldo/Uang* _(Hutang Kita, non-laba)_',
+                '• `nopa titip d1 200k` · `nopa titip 200k`',
+                '',
+                '*5. Pemasukan Tanpa Modal & Pengeluaran* _(default Cash)_',
+                '• Masuk: `masuk c 20k` · `masuk d2 15 hapus iklan` · `masuk 20k`',
+                '• Keluar: `beli jajan 5k` · `beli jajan 5k d1` · `bayar wifi 300k`',
+                '• Singkat: `jajan 5k` · `makan 15 d1` · `ngopi 10` · `parkir 2`',
+                '',
+                '*6. Pindah Saldo & Cek Cepat*',
+                '• Pindah: `pindah 32k c ke d2` · `tf c b 6.8jt`',
+                '• Cek: `saldo` · `kasbon` · `rekap` · `rekap bulan ini` · `batal`',
+                '• Kontrol AI: `/ai` · `/mode keuangan` · `/mode chat` · `/reset`',
+            ]);
+
+            return implode("\n", $lines);
+        }
+
         if (in_array($lower, ['/ai', 'cek ai', 'daftar ai'], true)) {
             $profiles = $this->aiParser->getAvailableProfiles($user, $setting);
             if ($profiles->isEmpty()) {
@@ -490,8 +558,8 @@ class WhatsappBotService
                 '• *Kulak / Pengeluaran / Laporan:*',
                 '  `kulak server 1jt bca` · `makan 20rb cash`',
                 '  `saldo` · `rekap` · `untung` · `batal`',
-                '• *Mode AI:*',
-                '  `/mode keuangan` · `/mode chat` · `/mode off` · `/reset`',
+                '• *Mode AI & Kode Cepat:*',
+                '  `/kode` · `/ai` · `/mode keuangan` · `/mode chat` · `/reset`',
             ]);
         }
 

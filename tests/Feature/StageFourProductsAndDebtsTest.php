@@ -1265,6 +1265,14 @@ TXT;
         $this->assertSame('processed', $rMasukDefaultCash['status']);
         $this->assertSame($cashBeforeMasuk + 20000 + 10000, $cash->fresh()->balance);
 
+        // Typing "/kode" returns neatly formatted fast-path cheat-sheet with active wallets & custom codes
+        $kodeRes = $bot->handleIncomingMessage($user, '628111111111', '/kode');
+        $this->assertSame('command', $kodeRes['status']);
+        $this->assertStringContainsString('Daftar Kode Fast-Path FinBot', $kodeRes['reply']);
+        $this->assertStringContainsString('`CFC`', $kodeRes['reply']);
+        $this->assertStringContainsString('kasbon rina c 20k', $kodeRes['reply']);
+        $this->assertStringContainsString('masuk c 20k', $kodeRes['reply']);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 
