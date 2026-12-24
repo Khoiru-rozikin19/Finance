@@ -1193,6 +1193,33 @@ TXT;
         $this->assertSame($dana2BeforeBeli - 5000 - 2000, $dana2->fresh()->balance);
         $this->assertSame($cashBeforeBeli - 5000 - 12000 - 100000 - 5000, $cash->fresh()->balance);
 
+        // Cicil & lunas without wallet default to Cash; explicit wallet also supported
+        $cashBeforeCicil = $cash->fresh()->balance;
+        $dana2BeforeCicil = $dana2->fresh()->balance;
+
+        $rCicilCash = $bot->handleIncomingMessage($user, '628111111111', 'nopa cicil 5');
+        $this->assertSame('processed', $rCicilCash['status']);
+        $this->assertSame($cashBeforeCicil + 5000, $cash->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Nopa',
+            'remaining_amount' => 3000,
+        ]);
+
+        $rLunasDefaultCash = $bot->handleIncomingMessage($user, '628111111111', 'nopa lunas');
+        $this->assertSame('processed', $rLunasDefaultCash['status']);
+        $this->assertSame($cashBeforeCicil + 8000, $cash->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Nopa',
+            'remaining_amount' => 0,
+            'status' => 'paid',
+        ]);
+
+        $rCicilD2 = $bot->handleIncomingMessage($user, '628111111111', 'andra cicil 5k d2');
+        $this->assertSame('processed', $rCicilD2['status']);
+        $this->assertSame($dana2BeforeCicil + 5000, $dana2->fresh()->balance);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 

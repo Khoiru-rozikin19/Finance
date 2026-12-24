@@ -1940,16 +1940,18 @@ class WhatsappBotService
             ];
         }
 
-        // 5. Pelunasan hutang eksplisit dompet: "eca lunas cash", "rijal lunasin jago", "dimas bayar 50k cash"
+        // 5. Pelunasan & cicilan hutang: "eca lunas", "eca lunas cash", "dimas cicil 50k", "dimas cicil 50 d1", "dimas bayar 50k cash"
         $debtPayMatch = null;
-        if (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:lunas|lunasin|lunasi)\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+)$/iu', $line, $m)) {
-            $debtPayMatch = ['name' => $m[1], 'amount_token' => null, 'wallet_token' => $m[2]];
-        } elseif (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:bayar(?:\s+(?:hutang|utang))?)\s+([0-9.,]+(?:k|rb|ribu|jt|juta)?)\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+)$/iu', $line, $m)) {
-            $debtPayMatch = ['name' => $m[1], 'amount_token' => $m[2], 'wallet_token' => $m[3]];
+        if (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:lunas|lunasin|lunasi)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $debtPayMatch = ['name' => $m[1], 'amount_token' => null, 'wallet_token' => $m[2] ?? null];
+        } elseif (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:cicil|nyicil|bayar(?:\s+(?:hutang|utang))?)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $debtPayMatch = ['name' => $m[1], 'amount_token' => $m[2], 'wallet_token' => $m[3] ?? null];
         }
 
         if ($debtPayMatch !== null) {
-            $wallet = $this->findFastWallet($debtPayMatch['wallet_token'], $wallets);
+            $wallet = ! empty($debtPayMatch['wallet_token'])
+                ? $this->findFastWallet($debtPayMatch['wallet_token'], $wallets)
+                : $cashWallet;
             if (! $wallet) {
                 return null;
             }
