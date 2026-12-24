@@ -907,4 +907,83 @@ TXT;
 
         $this->assertSame($cashBefore - 198000, $cash->fresh()->balance);
     }
+
+    public function test_realized_vs_pending_debt_profit_and_update_debt_without_wallet_mutation(): void
+    {
+        ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+        $tools = app(AiDatabaseToolsService::class);
+        $baselineSummary = $tools->execute($user, 'get_financial_summary', [], allowWrites: false);
+        $baseRealized = $baselineSummary['konter']['laba_kotor_penjualan_lunas'];
+        $basePending = $baselineSummary['konter']['potensi_laba_masih_piutang'];
+        $baseNet = $baselineSummary['konter']['laba_bersih'];
+        $serverBefore = $server->balance;
+        $cashBefore = $cash->balance;
+
+        // 1. Cash sale: Rp 18,000 - modal Rp 10,550 = Rp 7,450 (immediately realized)
+        $cashSale = $tools->execute($user, 'create_transaction', [
+            'scope' => 'konter',
+            'type' => 'sale',
+            'title' => 'Jual CFC cash',
+            'amount' => 18000,
+            'cost_amount' => 10550,
+            'wallet_name' => 'cash',
+            'target_wallet_name' => 'server',
+        ], allowWrites: true);
+        $this->assertTrue($cashSale['ok']);
+
+        // 2. Credit (piutang) sale for Vira: 1x CFC Rp 18,000 - modal Rp 10,550 = Rp 7,450 (pending debt)
+        $viraSale = $tools->execute($user, 'create_transaction', [
+            'scope' => 'konter',
+            'type' => 'sale',
+            'title' => 'Hutang CFC Vira',
+            'amount' => 18000,
+            'cost_amount' => 10550,
+            'debt_amount' => 18000,
+            'debtor_name' => 'Vira',
+            'target_wallet_name' => 'server',
+        ], allowWrites: true);
+        $this->assertTrue($viraSale['ok']);
+
+        $serverAfterSales = $server->fresh()->balance;
+        $this->assertSame($serverBefore - 21100, $serverAfterSales);
+
+        // Edit Vira debt to 54,000 (3x CFC, modal 31,650) using update_debt -> MUST NOT touch server balance!
+        $edited = $tools->execute($user, 'update_debt', [
+            'debtor_name' => 'Vira',
+            'new_total_amount' => 54000,
+            'new_cost_amount' => 31650,
+        ], allowWrites: true);
+        $this->assertTrue($edited['ok']);
+        $this->assertSame(54000, $edited['remaining_amount']);
+        $this->assertTrue($edited['wallet_balances_untouched']);
+        $this->assertSame($serverAfterSales, $server->fresh()->balance);
+        $this->assertSame($cashBefore + 18000, $cash->fresh()->balance);
+
+        // Check financial summary: realized profit increases by +7,450 ONLY; Vira's 22,350 stays in pending_debt_profit
+        $summary = $tools->execute($user, 'get_financial_summary', [], allowWrites: false);
+        $this->assertTrue($summary['ok']);
+        $this->assertSame($baseRealized + 7450, $summary['konter']['laba_kotor_penjualan_lunas']);
+        $this->assertSame($basePending + 22350, $summary['konter']['potensi_laba_masih_piutang']);
+        $this->assertSame($baseNet + 7450, $summary['konter']['laba_bersih']);
+
+        // Dashboard shows realized profit = +7,450 and pending = +22,350
+        $dashRes = $this->actingAs($user)->get('/?scope=konter');
+        $dashRes->assertStatus(200);
+        $dashSummary = $dashRes->viewData('summary');
+        $this->assertSame($baseNet + 7450, $dashSummary['konter_net_profit']);
+        $this->assertSame($basePending + 22350, $dashSummary['sale_pending_debt_profit']);
+
+        // Once Vira pays off 54,000 into Cash -> all +29,800 becomes realized profit!
+        $pay = $tools->execute($user, 'record_debt_payment', [
+            'debtor_name' => 'Vira',
+            'amount' => 54000,
+            'wallet_name' => 'cash',
+        ], allowWrites: true);
+        $this->assertTrue($pay['ok']);
+
+        $afterSummary = $tools->execute($user, 'get_financial_summary', [], allowWrites: false);
+        $this->assertSame($baseRealized + 29800, $afterSummary['konter']['laba_kotor_penjualan_lunas']);
+        $this->assertSame($basePending, $afterSummary['konter']['potensi_laba_masih_piutang']);
+        $this->assertSame($baseNet + 29800, $afterSummary['konter']['laba_bersih']);
+    }
 }

@@ -181,6 +181,7 @@ class WhatsappBotService
                     'create_transaction',
                     'create_debt',
                     'record_debt_payment',
+                    'update_debt',
                     'update_transaction',
                     'delete_transaction',
                     'delete_debt',
@@ -559,41 +560,53 @@ class WhatsappBotService
 
         if (in_array($lower, ['rekap', 'hari ini', 'rekap hari ini', 'untung', 'untung hari ini', 'laba'], true)) {
             $todayStart = CarbonImmutable::now()->startOfDay();
-            $todayTx = $user->transactions()->where('transacted_at', '>=', $todayStart)->get();
+            $todayTx = $user->transactions()->with('debt')->where('transacted_at', '>=', $todayStart)->get();
 
             $omzet = (int) $todayTx->where('scope', 'konter')->whereIn('type', ['sale', 'income'])->sum('amount');
-            $grossProfit = (int) $todayTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->profitAmount());
+            $grossProfit = (int) $todayTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->realizedProfitAmount());
+            $pendingProfit = (int) $todayTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
             $konterIncome = (int) $todayTx->where('scope', 'konter')->where('type', 'income')->sum('amount');
             $konterExpense = (int) $todayTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
             $netProfit = $grossProfit + $konterIncome - $konterExpense;
             $pribadiExpense = (int) $todayTx->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
 
-            return implode("\n", [
+            $lines = [
                 '📊 *Rekap Hari Ini ('.CarbonImmutable::now()->format('d M Y').')*',
                 "• Total transaksi: {$todayTx->count()}x",
                 '• Omzet Konter: Rp '.number_format($omzet, 0, ',', '.'),
-                '• Laba Bersih Konter: '.($netProfit >= 0 ? '+' : '-').'Rp '.number_format(abs($netProfit), 0, ',', '.'),
-                '• Pengeluaran Pribadi: Rp '.number_format($pribadiExpense, 0, ',', '.'),
-            ]);
+                '• Laba Bersih Konter (Masuk Kas): '.($netProfit >= 0 ? '+' : '-').'Rp '.number_format(abs($netProfit), 0, ',', '.'),
+            ];
+            if ($pendingProfit > 0) {
+                $lines[] = '• Potensi Laba di Piutang: +Rp '.number_format($pendingProfit, 0, ',', '.').' (belum dibayar)';
+            }
+            $lines[] = '• Pengeluaran Pribadi: Rp '.number_format($pribadiExpense, 0, ',', '.');
+
+            return implode("\n", $lines);
         }
 
         if (in_array($lower, ['untung bulan ini', 'rekap bulan ini', 'bulan ini'], true)) {
             $monthStart = CarbonImmutable::now()->startOfMonth();
-            $monthTx = $user->transactions()->where('transacted_at', '>=', $monthStart)->get();
+            $monthTx = $user->transactions()->with('debt')->where('transacted_at', '>=', $monthStart)->get();
 
             $omzet = (int) $monthTx->where('scope', 'konter')->whereIn('type', ['sale', 'income'])->sum('amount');
-            $grossProfit = (int) $monthTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->profitAmount());
+            $grossProfit = (int) $monthTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->realizedProfitAmount());
+            $pendingProfit = (int) $monthTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
             $konterIncome = (int) $monthTx->where('scope', 'konter')->where('type', 'income')->sum('amount');
             $konterExpense = (int) $monthTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
             $netProfit = $grossProfit + $konterIncome - $konterExpense;
             $pribadiExpense = (int) $monthTx->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
 
-            return implode("\n", [
+            $lines = [
                 '📈 *Rekap Bulan '.CarbonImmutable::now()->translatedFormat('F Y').'*',
                 '• Omzet Konter: Rp '.number_format($omzet, 0, ',', '.'),
-                '• Laba Bersih Konter: '.($netProfit >= 0 ? '+' : '-').'Rp '.number_format(abs($netProfit), 0, ',', '.'),
-                '• Pengeluaran Pribadi: Rp '.number_format($pribadiExpense, 0, ',', '.'),
-            ]);
+                '• Laba Bersih Konter (Masuk Kas): '.($netProfit >= 0 ? '+' : '-').'Rp '.number_format(abs($netProfit), 0, ',', '.'),
+            ];
+            if ($pendingProfit > 0) {
+                $lines[] = '• Potensi Laba di Piutang: +Rp '.number_format($pendingProfit, 0, ',', '.').' (belum dibayar)';
+            }
+            $lines[] = '• Pengeluaran Pribadi: Rp '.number_format($pribadiExpense, 0, ',', '.');
+
+            return implode("\n", $lines);
         }
 
         if (in_array($lower, ['batal', 'hapus terakhir', 'undo'], true)) {

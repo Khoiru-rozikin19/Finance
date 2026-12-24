@@ -50,8 +50,13 @@
             <div class="font-mono-num text-lg font-bold text-rose-700 dark:text-rose-400">Rp {{ number_format($summary['out'], 0, ',', '.') }}</div>
         </article>
         <article class="m3-metric-card m3-card-blue">
-            <span class="text-xs font-medium text-muted">Laba Kotor Konter</span>
-            <div class="font-mono-num text-lg font-bold text-blue-700 dark:text-blue-300">+Rp {{ number_format($summary['profit'], 0, ',', '.') }}</div>
+            <span class="text-xs font-medium text-muted">Laba Kotor Lunas</span>
+            <div>
+                <div class="font-mono-num text-lg font-bold text-blue-700 dark:text-blue-300">+Rp {{ number_format($summary['profit'], 0, ',', '.') }}</div>
+                @if (($summary['pending_profit'] ?? 0) > 0)
+                    <div class="text-[11px] text-muted font-mono-num mt-0.5">+Rp {{ number_format($summary['pending_profit'], 0, ',', '.') }} masih piutang</div>
+                @endif
+            </div>
         </article>
     </div>
 

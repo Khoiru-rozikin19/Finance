@@ -194,6 +194,21 @@ class AiDatabaseToolsService
                 ],
             ],
             [
+                'name' => 'update_debt',
+                'description' => 'Ubah nominal, harga modal terkait, nama penghutang, atau catatan hutang/piutang yang sudah ada TANPA mengubah saldo dompet atau saldo server mana pun. WAJIB dipakai jika user minta edit nominal piutang tanpa ubah saldo.',
+                'parameters' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'debt_id' => ['type' => 'INTEGER', 'description' => 'ID hutang dari list_debts (opsional jika debtor_name unik).'],
+                        'debtor_name' => ['type' => 'STRING', 'description' => 'Nama penghutang yang akan diedit (cari dulu via list_debts jika ragu).'],
+                        'new_total_amount' => ['type' => 'INTEGER', 'description' => 'Total nominal piutang/hutang terbaru dalam rupiah (opsional).'],
+                        'new_cost_amount' => ['type' => 'INTEGER', 'description' => 'Harga modal baru jika piutang terkait transaksi penjualan konter ikut berubah jumlah itemnya (opsional).'],
+                        'new_debtor_name' => ['type' => 'STRING', 'description' => 'Nama baru penghutang jika ingin diganti (opsional).'],
+                        'notes' => ['type' => 'STRING', 'description' => 'Catatan baru (opsional).'],
+                    ],
+                ],
+            ],
+            [
                 'name' => 'update_transaction',
                 'description' => 'Ubah transaksi yang sudah ada berdasarkan transaction_id, sekaligus menghitung ulang saldo dompet lama dan baru.',
                 'parameters' => [
@@ -373,6 +388,7 @@ class AiDatabaseToolsService
         $writeTools = [
             'create_transaction',
             'create_debt',
+            'update_debt',
             'update_transaction',
             'delete_transaction',
             'delete_debt',
@@ -404,6 +420,7 @@ class AiDatabaseToolsService
                 'create_transaction' => $this->toolCreateTransaction($user, $args, $rawMessage),
                 'create_debt' => $this->toolCreateDebt($user, $args),
                 'record_debt_payment' => $this->toolRecordDebtPayment($user, $args),
+                'update_debt' => $this->toolUpdateDebt($user, $args),
                 'update_transaction' => $this->toolUpdateTransaction($user, $args),
                 'delete_transaction' => $this->toolDeleteTransaction($user, (int) ($args['transaction_id'] ?? 0)),
                 'delete_debt' => $this->toolDeleteDebt($user, (int) ($args['debt_id'] ?? 0)),
@@ -547,16 +564,17 @@ class AiDatabaseToolsService
             : $now->endOfDay();
 
         $rows = $user->transactions()
-            ->with('category')
+            ->with(['category', 'debt'])
             ->whereBetween('transacted_at', [$start, $end])
             ->get();
 
         $konterOmzet = (int) $rows->where('scope', 'konter')->whereIn('type', ['sale', 'income'])->sum('amount');
         $konterModal = (int) $rows->where('type', 'sale')->sum('cost_amount');
-        $konterGrossSaleProfit = (int) $rows->where('type', 'sale')->sum(fn (Transaction $t) => $t->profitAmount());
+        $konterRealizedSaleProfit = (int) $rows->where('type', 'sale')->sum(fn (Transaction $t) => $t->realizedProfitAmount());
+        $konterPendingDebtProfit = (int) $rows->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
         $konterIncomeOther = (int) $rows->where('scope', 'konter')->where('type', 'income')->sum('amount');
         $konterExpense = (int) $rows->where('scope', 'konter')->where('type', 'expense')->sum('amount');
-        $konterNetProfit = $konterGrossSaleProfit + $konterIncomeOther - $konterExpense;
+        $konterNetProfit = $konterRealizedSaleProfit + $konterIncomeOther - $konterExpense;
 
         $pribadiIncome = (int) $rows->where('scope', 'pribadi')->where('type', 'income')->sum('amount');
         $pribadiExpense = (int) $rows->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
@@ -580,10 +598,12 @@ class AiDatabaseToolsService
             'konter' => [
                 'omzet_penjualan' => $konterOmzet,
                 'modal_terpakai' => $konterModal,
-                'laba_kotor_penjualan' => $konterGrossSaleProfit,
+                'laba_kotor_penjualan_lunas' => $konterRealizedSaleProfit,
+                'potensi_laba_masih_piutang' => $konterPendingDebtProfit,
                 'jasa_admin_lain' => $konterIncomeOther,
                 'biaya_operasional' => $konterExpense,
                 'laba_bersih' => $konterNetProfit,
+                'total_laba_jika_piutang_lunas' => $konterNetProfit + $konterPendingDebtProfit,
             ],
             'pribadi' => [
                 'pemasukan' => $pribadiIncome,
@@ -922,7 +942,7 @@ class AiDatabaseToolsService
      */
     private function toolUpdateTransaction(User $user, array $args): array
     {
-        $tx = Transaction::where('user_id', $user->id)->find((int) ($args['transaction_id'] ?? 0));
+        $tx = Transaction::where('user_id', $user->id)->with(['debt', 'payments'])->find((int) ($args['transaction_id'] ?? 0));
         if (! $tx) {
             return ['ok' => false, 'error' => 'Transaksi tidak ditemukan.'];
         }
@@ -961,7 +981,7 @@ class AiDatabaseToolsService
             }
         }
 
-        $updated = $this->ledger->updateTransaction($user, $tx, [
+        $payload = [
             'scope' => $args['scope'] ?? $tx->scope,
             'type' => $args['type'] ?? $tx->type,
             'wallet_id' => $walletId,
@@ -970,8 +990,18 @@ class AiDatabaseToolsService
             'title' => $args['title'] ?? $tx->title,
             'amount' => $args['amount'] ?? $tx->amount,
             'cost_amount' => $args['cost_amount'] ?? $tx->cost_amount,
+            'debt_amount' => $args['debt_amount'] ?? $tx->debt_amount,
+            'debtor_name' => $args['debtor_name'] ?? $tx->debt?->debtor_name,
             'notes' => $args['notes'] ?? $tx->notes,
-        ]);
+        ];
+        if (empty($args['wallet_name']) && $tx->payments->isNotEmpty()) {
+            $payload['payments'] = $tx->payments->map(fn ($p) => [
+                'wallet_id' => $p->wallet_id,
+                'amount' => $p->amount,
+            ])->all();
+        }
+
+        $updated = $this->ledger->updateTransaction($user, $tx, $payload);
 
         $this->touchedTransactionIds[] = $updated->id;
 
@@ -1005,6 +1035,116 @@ class AiDatabaseToolsService
             'deleted_id' => $transactionId,
             'deleted_title' => $title,
             'reverted_amount' => $amount,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function toolUpdateDebt(User $user, array $args): array
+    {
+        $debtId = (int) ($args['debt_id'] ?? 0);
+        $debtorName = trim((string) ($args['debtor_name'] ?? ''));
+
+        $debt = null;
+        if ($debtId > 0) {
+            $debt = Debt::where('user_id', $user->id)->find($debtId);
+        } elseif ($debtorName !== '') {
+            $norm = DebtService::normalizeName($debtorName);
+            $matches = Debt::where('user_id', $user->id)
+                ->whereIn('status', ['unpaid', 'partial'])
+                ->where('normalized_name', $norm)
+                ->get();
+
+            if ($matches->isEmpty()) {
+                $matches = Debt::where('user_id', $user->id)
+                    ->whereIn('status', ['unpaid', 'partial'])
+                    ->where('debtor_name', 'like', "%{$debtorName}%")
+                    ->get();
+            }
+
+            if ($matches->count() > 1) {
+                return [
+                    'ok' => false,
+                    'ambiguous' => true,
+                    'error' => "Ada {$matches->count()} catatan piutang/hutang aktif atas nama \"{$debtorName}\". Tanyakan ke user atau pilih debt_id spesifik.",
+                    'matches' => $matches->map(fn (Debt $d) => [
+                        'debt_id' => $d->id,
+                        'debtor_name' => $d->debtor_name,
+                        'remaining_amount' => $d->remaining_amount,
+                        'notes' => $d->notes,
+                    ])->values()->all(),
+                ];
+            }
+
+            $debt = $matches->first();
+        }
+
+        if (! $debt) {
+            return ['ok' => false, 'error' => 'Catatan hutang/piutang yang akan diubah tidak ditemukan.'];
+        }
+
+        $newTotal = array_key_exists('new_total_amount', $args) && $args['new_total_amount'] !== null
+            ? max(1, (int) $args['new_total_amount'])
+            : (int) $debt->total_amount;
+
+        if ($newTotal < (int) $debt->paid_amount) {
+            return [
+                'ok' => false,
+                'error' => 'Total baru tidak boleh lebih kecil dari cicilan yang sudah terbayar (Rp '.number_format($debt->paid_amount, 0, ',', '.').').',
+            ];
+        }
+
+        $newName = trim((string) ($args['new_debtor_name'] ?? '')) ?: $debt->debtor_name;
+        $newNotes = array_key_exists('notes', $args) && $args['notes'] !== null
+            ? trim((string) $args['notes'])
+            : $debt->notes;
+
+        $fresh = DB::transaction(function () use ($user, $debt, $args, $newTotal, $newName, $newNotes): Debt {
+            $lockedDebt = Debt::where('user_id', $user->id)->lockForUpdate()->findOrFail($debt->id);
+            $paid = (int) $lockedDebt->paid_amount;
+            $remaining = max(0, $newTotal - $paid);
+            $status = $remaining === 0 ? 'paid' : ($paid > 0 ? 'partial' : 'unpaid');
+            $oldTotal = (int) $lockedDebt->total_amount;
+
+            $lockedDebt->update([
+                'debtor_name' => $newName,
+                'normalized_name' => DebtService::normalizeName($newName),
+                'total_amount' => $newTotal,
+                'remaining_amount' => $remaining,
+                'status' => $status,
+                'notes' => $newNotes,
+            ]);
+
+            if ($lockedDebt->transaction_id !== null) {
+                $tx = Transaction::where('user_id', $user->id)->lockForUpdate()->find($lockedDebt->transaction_id);
+                if ($tx) {
+                    $upfrontCash = max(0, (int) $tx->amount - $oldTotal);
+                    $txUpdates = [
+                        'amount' => $upfrontCash + $newTotal,
+                        'debt_amount' => $newTotal,
+                    ];
+
+                    if (array_key_exists('new_cost_amount', $args) && $args['new_cost_amount'] !== null) {
+                        $txUpdates['cost_amount'] = max(0, (int) $args['new_cost_amount']);
+                    }
+
+                    $tx->update($txUpdates);
+                }
+            }
+
+            return $lockedDebt->fresh() ?? $lockedDebt;
+        });
+
+        return [
+            'ok' => true,
+            'debt_id' => $fresh->id,
+            'debtor_name' => $fresh->debtor_name,
+            'total_amount' => $fresh->total_amount,
+            'remaining_amount' => $fresh->remaining_amount,
+            'status' => $fresh->status,
+            'wallet_balances_untouched' => true,
         ];
     }
 

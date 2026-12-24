@@ -81,6 +81,42 @@ class Transaction extends Model
         return $this->amount - $this->cost_amount;
     }
 
+    public function remainingDebtAmount(): int
+    {
+        if ($this->debt_amount <= 0) {
+            return 0;
+        }
+
+        if ($this->relationLoaded('debt') || $this->debt !== null) {
+            return max(0, (int) ($this->debt?->remaining_amount ?? 0));
+        }
+
+        return max(0, (int) $this->debt_amount);
+    }
+
+    public function isDebtSettled(): bool
+    {
+        return $this->remainingDebtAmount() === 0;
+    }
+
+    public function realizedProfitAmount(): int
+    {
+        if ($this->type !== 'sale') {
+            return 0;
+        }
+
+        return $this->isDebtSettled() ? $this->profitAmount() : 0;
+    }
+
+    public function pendingDebtProfitAmount(): int
+    {
+        if ($this->type !== 'sale') {
+            return 0;
+        }
+
+        return $this->isDebtSettled() ? 0 : $this->profitAmount();
+    }
+
     public function sourceLabel(): string
     {
         return match ($this->source) {

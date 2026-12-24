@@ -53,11 +53,12 @@ class DashboardController extends Controller
             $periodQuery->where('scope', $scope);
         }
 
-        $periodTx = $periodQuery->get();
+        $periodTx = $periodQuery->with('debt')->get();
 
         $incomePeriod = (int) $periodTx->whereIn('type', ['income', 'sale'])->sum('amount');
         $expensePeriod = (int) $periodTx->where('type', 'expense')->sum('amount');
-        $saleGrossProfit = (int) $periodTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->profitAmount());
+        $saleGrossProfit = (int) $periodTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->realizedProfitAmount());
+        $salePendingDebtProfit = (int) $periodTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
         $konterIncome = (int) $periodTx->where('scope', 'konter')->where('type', 'income')->sum('amount');
         $konterExpense = (int) $periodTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
         $konterNetProfit = $saleGrossProfit + $konterIncome - $konterExpense;
@@ -189,6 +190,7 @@ class DashboardController extends Controller
                 'expense_period' => $expensePeriod,
                 'konter_net_profit' => $konterNetProfit,
                 'sale_gross_profit' => $saleGrossProfit,
+                'sale_pending_debt_profit' => $salePendingDebtProfit,
                 'wa_tx_count' => $waTxCount,
             ],
         ]);

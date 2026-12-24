@@ -104,7 +104,12 @@
                             </div>
                             <a href="#riwayat-transaksi" aria-label="Lihat detail penjualan konter" class="text-sm text-muted hover:text-[var(--primary)]">→</a>
                         </div>
-                        <div class="text-[10.5px] text-muted mt-0.5 font-mono-num">Biaya konter: Rp {{ number_format($summary['expense_period'], 0, ',', '.') }}</div>
+                        <div class="text-[10.5px] text-muted mt-0.5 font-mono-num">
+                            Biaya konter: Rp {{ number_format($summary['expense_period'], 0, ',', '.') }}
+                            @if (($summary['sale_pending_debt_profit'] ?? 0) > 0)
+                                · Laba di piutang: +Rp {{ number_format($summary['sale_pending_debt_profit'], 0, ',', '.') }}
+                            @endif
+                        </div>
                     </div>
                 </article>
             @else

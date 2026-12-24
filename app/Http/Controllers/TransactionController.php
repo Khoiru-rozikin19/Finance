@@ -30,10 +30,11 @@ class TransactionController extends Controller
 
         $query = $this->buildFilteredQuery($user->id, $filters);
 
-        $summaryRows = (clone $query)->get(['type', 'amount', 'cost_amount']);
+        $summaryRows = (clone $query)->with('debt')->get(['id', 'type', 'amount', 'cost_amount', 'debt_amount']);
         $totalIn = (int) $summaryRows->whereIn('type', ['income', 'sale'])->sum('amount');
         $totalOut = (int) $summaryRows->where('type', 'expense')->sum('amount');
-        $totalProfit = (int) $summaryRows->where('type', 'sale')->sum(fn ($t) => (int) $t->amount - (int) $t->cost_amount);
+        $totalProfit = (int) $summaryRows->where('type', 'sale')->sum(fn (Transaction $t) => $t->realizedProfitAmount());
+        $pendingProfit = (int) $summaryRows->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
 
         $transactions = $query
             ->with(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt'])
@@ -59,6 +60,7 @@ class TransactionController extends Controller
                 'in' => $totalIn,
                 'out' => $totalOut,
                 'profit' => $totalProfit,
+                'pending_profit' => $pendingProfit,
             ],
         ]);
     }
