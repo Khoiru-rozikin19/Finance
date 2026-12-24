@@ -1601,6 +1601,8 @@ class WhatsappBotService
                         ? 'Rp '.number_format((int) $act['amount'], 0, ',', '.')
                         : 'Lunas Penuh';
                     $previewLines[] = "{$num}. Pelunasan *{$act['debtor_name']}* ({$amtLabel}) → {$act['wallet_name']}";
+                } elseif ($act['kind'] === 'payable_deposit') {
+                    $previewLines[] = "{$num}. Titip Saldo *{$act['debtor_name']}*: +Rp ".number_format((int) $act['amount'], 0, ',', '.')." → {$act['wallet']->name} (Hutang Kita)";
                 } else {
                     $p = $act['payload'];
                     $extra = ($p['type'] === 'sale')
@@ -1619,9 +1621,10 @@ class WhatsappBotService
 
         $recordedTxs = [];
         $recordedPayments = [];
+        $recordedDeposits = [];
 
         try {
-            DB::transaction(function () use ($user, $actions, $text, &$recordedTxs, &$recordedPayments): void {
+            DB::transaction(function () use ($user, $actions, $text, &$recordedTxs, &$recordedPayments, &$recordedDeposits): void {
                 foreach ($actions as $act) {
                     if ($act['kind'] === 'debt_payment') {
                         $res = $this->debts->recordPaymentByName(
@@ -1633,6 +1636,19 @@ class WhatsappBotService
                             $act['raw_line']
                         );
                         $recordedPayments[] = $res;
+                    } elseif ($act['kind'] === 'payable_deposit') {
+                        $debt = $this->debts->createStandaloneDebt($user, [
+                            'type' => 'payable',
+                            'debtor_name' => $act['debtor_name'],
+                            'total_amount' => (int) $act['amount'],
+                            'wallet_id' => $act['wallet']->id,
+                            'affect_wallet' => true,
+                            'notes' => "Titip uang/saldo ke {$act['wallet']->name}",
+                        ]);
+                        $recordedDeposits[] = [
+                            'debt' => $debt,
+                            'wallet' => $act['wallet']->fresh(),
+                        ];
                     } else {
                         $payload = $act['payload'];
                         $payload['source'] = 'wa_rule';
@@ -1646,7 +1662,7 @@ class WhatsappBotService
         }
 
         $lastTx = $recordedTxs !== [] ? $recordedTxs[count($recordedTxs) - 1] : null;
-        $reply = $this->formatFastPathReply($user, $recordedTxs, $recordedPayments);
+        $reply = $this->formatFastPathReply($user, $recordedTxs, $recordedPayments, $recordedDeposits);
 
         $log = WaLog::create([
             'user_id' => $user->id,
@@ -1966,6 +1982,36 @@ class WhatsappBotService
             ];
         }
 
+        // 6. Titip uang/saldo (dicatat sebagai Hutang Kita + menambah saldo dompet tujuan tanpa masuk laba):
+        //    "nopa titip d1 200k", "nopa titip 200k", "nopa titip 200k ke d1"
+        $depositMatch = null;
+        if (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+titip(?:\s+(?:uang|saldo))?(?:\s+(?:ke|di|masuk(?:\s+ke)?))?\s+([a-z0-9._\/-]+)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)$/iu', $line, $m)) {
+            $wallet = $this->findFastWallet($m[2], $wallets);
+            if ($wallet) {
+                $depositMatch = ['name' => $m[1], 'amount_token' => $m[3], 'wallet' => $wallet];
+            }
+        } elseif (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+titip(?:\s+(?:uang|saldo))?\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:ke|di|masuk(?:\s+ke)?)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $wallet = ! empty($m[3]) ? $this->findFastWallet($m[3], $wallets) : $cashWallet;
+            if ($wallet) {
+                $depositMatch = ['name' => $m[1], 'amount_token' => $m[2], 'wallet' => $wallet];
+            }
+        }
+
+        if ($depositMatch !== null) {
+            $amount = $this->parseShortThousandAmount($depositMatch['amount_token']);
+            if ($amount === null || $amount <= 0) {
+                return null;
+            }
+
+            return [
+                'kind' => 'payable_deposit',
+                'raw_line' => $line,
+                'debtor_name' => DebtService::formatDisplayName($depositMatch['name']),
+                'amount' => $amount,
+                'wallet' => $depositMatch['wallet'],
+            ];
+        }
+
         return null;
     }
 
@@ -2112,14 +2158,18 @@ class WhatsappBotService
     /**
      * @param  list<Transaction>  $txs
      * @param  list<array<string, mixed>>  $payments
+     * @param  list<array{debt: Debt, wallet: ?Wallet}>  $deposits
      */
-    private function formatFastPathReply(User $user, array $txs, array $payments): string
+    private function formatFastPathReply(User $user, array $txs, array $payments, array $deposits = []): string
     {
-        if (count($txs) === 1 && $payments === []) {
+        if (count($txs) === 1 && $payments === [] && $deposits === []) {
             return str_replace('✅ *Transaksi Tercatat*', '⚡ *Tercatat Instan*', $this->formatSuccessReply($txs[0]));
         }
 
-        $lines = ['⚡ *Tercatat Instan ('.(count($txs) + count($payments)).' Mutasi)*'];
+        $totalOps = count($txs) + count($payments) + count($deposits);
+        $lines = [
+            $totalOps === 1 ? '⚡ *Tercatat Instan*' : "⚡ *Tercatat Instan ({$totalOps} Mutasi)*",
+        ];
         $touchedWalletIds = collect();
 
         foreach ($txs as $i => $tx) {
@@ -2153,6 +2203,15 @@ class WhatsappBotService
                 if ($pw) {
                     $touchedWalletIds->push($pw->id);
                 }
+            }
+        }
+
+        foreach ($deposits as $dep) {
+            $debt = $dep['debt'];
+            $w = $dep['wallet'];
+            $lines[] = '• Titipan *'.$debt->debtor_name.'* (Hutang Kita): +Rp '.number_format((int) $debt->total_amount, 0, ',', '.').' → '.($w?->name ?? '-').' (Non-laba)';
+            if ($w) {
+                $touchedWalletIds->push($w->id);
             }
         }
 

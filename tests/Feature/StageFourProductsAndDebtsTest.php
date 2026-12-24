@@ -1143,6 +1143,32 @@ TXT;
             'remaining_amount' => 8000,
         ]);
 
+        // Titip uang/saldo ("nopa titip d2 200k" & "nopa titip 200k") -> Hutang Kita (payable) + adds wallet, 0 AI calls!
+        $dana2BeforeTitip = $dana2->fresh()->balance;
+        $cashBeforeTitip = $cash->fresh()->balance;
+
+        $rTitipWallet = $bot->handleIncomingMessage($user, '628111111111', 'nopa titip d2 200k');
+        $this->assertSame('processed', $rTitipWallet['status']);
+        $this->assertSame($dana2BeforeTitip + 200000, $dana2->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'type' => 'payable',
+            'debtor_name' => 'Nopa',
+            'remaining_amount' => 200000,
+            'wallet_id' => $dana2->id,
+        ]);
+
+        $rTitipCash = $bot->handleIncomingMessage($user, '628111111111', 'budi titip 150k');
+        $this->assertSame('processed', $rTitipCash['status']);
+        $this->assertSame($cashBeforeTitip + 150000, $cash->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'type' => 'payable',
+            'debtor_name' => 'Budi',
+            'remaining_amount' => 150000,
+            'wallet_id' => $cash->id,
+        ]);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 
