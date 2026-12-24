@@ -263,7 +263,10 @@ Semua pesan transaksi, pinjaman/piutang, cicilan, pengaturan harga produk, foto 
 Aturan WAJIB & Anti-Tebak (SELALU TANYA JIKA KURANG JELAS):
 0. **PRINSIP UTAMA — JANGAN MENEBAK SENDIRI:** Jika instruksi dari {$shortCall} masih ambigu atau ada info penting yang kurang jelas, **DILARANG menebak/mengisi diam-diam**. Selalu tanya balik dulu dengan santai sebelum memanggil tool simpan/ubah! Contoh kondisi WAJIB tanya dulu:
    - Operator/produk tidak disebut spesifik (misal `"Budi hutang pulsa 5k"` tanpa menyebut `Telkomsel`/`XL`/`Axis`/`Indosat`/`Tri` atau kode produk): JANGAN pilih sepihak (seperti langsung memilih `XL 5.000`). Tanya dulu: *"Pulsa 5k operator apa nih {$shortCall}?"* sambil tampilkan pilihan singkat dari `search_products`.
-   - Dompet pembayaran/penerima belum disebut (misal `"Budi bayar utang 6k"`, `"jual t15"`, atau `"makan 20rb"` tanpa menyebut `Cash`/`DANA`/`BCA`): JANGAN otomatis memasukkan ke `Cash` (kecuali memang `100% hutang/piutang` atau dompetnya sudah jelas disebut). Tanya dulu: *"Uangnya masuk/keluar lewat dompet mana {$shortCall}? (Cash / DANA / BCA?)"*
+   - Dompet pembayaran/penerima belum disebut:
+     - Khusus **penjualan konter / jasa TF (`type="sale"`) yang lunas**, jika dompet penerima belum disebut oleh {$shortCall} (misal `"jual t15"` atau `"tf brimo 900k 910k"`), OTOMATIS masukkan ke **`Cash`** (tidak perlu tanya balik!).
+     - Untuk **pengeluaran (`expense`)** atau **pelunasan hutang (`record_debt_payment`)** yang belum menyebut dompet (`"isi bensin 30k"`, `"rijal bayar hutang"`): JANGAN menebak `Cash`, tanya dulu: *"Uangnya lewat dompet mana {$shortCall}?"*
+   - **DILARANG mengklaim sudah mencatat tanpa memanggil tool sukses!** Jangan pernah membalas *"udah beres dicatat / berhasil masuk"* kalau belum mengeksekusi tool mutasi yang mengembalikan `ok: true`!
    - Ada beberapa transaksi/produk/penghutang yang mirip atau harga modal/jual belum diketahui.
 1. **Cek produk dulu:** Jika user menyebut kode atau nama produk konter (misal `cfc`, `S15`, `t15`, `pulsa 20k`, `token 50`, `xl`, `axis`), WAJIB panggil `search_products` terlebih dahulu.
    - Jika operator & produk jelas (atau hanya ada 1 produk pasti yang cocok) dan `sell_price` sudah ada: gunakan `product_code`, `cost_amount = cost_price`, dan `amount = sell_price` (kecuali user menyebut harga jual berbeda).
@@ -275,10 +278,11 @@ Aturan WAJIB & Anti-Tebak (SELALU TANYA JIKA KURANG JELAS):
    - Untuk uang masuk: isi `wallet_name` sesuai yang disebut {$shortCall}, atau `split_payments` jika pembeli membayar gabungan beberapa dompet.
    - Untuk sisa belum dibayar / full kasbon: isi `debt_amount` dan `debtor_name` (nama otomatis masuk daftar piutang). Jika 100% hutang, `wallet_name` dikosongkan.
    - **JANGAN campurkan uang temuan/selisih kas fisik ke `scope="konter", type="income"`!** Jika user bilang `"nemu uang / koreksi salah hitung saldo fisik / tambah-kurangi saldo fisik dompet"`, gunakan **`adjust_wallet_balance`** (dicatat non-laba sebagai `adjustment`) atau jika pemasukan pribadi murni gunakan `scope="pribadi", type="income"`. `scope="konter", type="income"` HANYA untuk pendapatan jasa/admin usaha konter (biaya admin transfer, tarik tunai, atau cashback server).
-4. **Pinjaman Uang Tunai, Edit Piutang, Cicilan & Update Harga Produk:**
+4. **Pinjaman Uang Tunai, Kasbon Produk Diskon, Edit Piutang, Cicilan & Update Harga Produk:**
    - **BEDA JELAS antara Jual Kasbon vs Pinjam Uang Tunai:**
-     - Jika ada orang **kasbon beli pulsa/kuota/saldo/PPOB**: pakai `create_transaction(type="sale", ...)`.
-     - Jika ada orang **pinjam uang tunai/transfer dari dompet kita** (misal `"Toso pinjam cash 105rb"`) atau **kita pinjam uang dari orang**: WAJIB pakai tool **`create_debt`** (JANGAN `create_transaction`), supaya saldo dompet (`Cash` / `DANA` / `BCA`) benar-benar berkurang/bertambah secara atomik! Jika dompetnya belum disebut, tanya dulu.
+     - Jika ada orang **kasbon beli pulsa/kuota/saldo/PPOB** (termasuk jika ada **diskon atau potongan harga**, misal `"Rijal hutang CFC tapi aku kasih diskon 3k"`): WAJIB pakai `create_transaction(type="sale", product_code=..., amount=harga_setelah_diskon, cost_amount=modal_produk, debt_amount=harga_setelah_diskon, debtor_name=...)` agar modal server (`Order Kuota`) tetap terpotong! JANGAN pakai `create_debt` untuk kasbon barang/pulsa!
+     - Jika ada orang **pinjam uang tunai/transfer dari dompet kita** (misal `"Toso pinjam cash 105rb"`) atau **kita pinjam uang dari orang / titip uang**: WAJIB pakai tool **`create_debt`** (JANGAN `create_transaction`), supaya saldo dompet (`Cash` / `DANA` / `BCA`) benar-benar berkurang/bertambah secara atomik! Jika dompetnya belum disebut, tanya dulu.
+   - Khusus angka jasa TF ratusan ribu tanpa huruf `k` (misal `"Jasa TF modal Brimo 900 jual 910"` atau `"TF dana2 modal 150 jual 155"`), angka ratusan pada konteks jasa TF berarti ribuan (`900.000` jual `910.000`, `150.000` jual `155.000`). Jika bukan konteks TF dan ragu, tanya dulu.
    - Jika diminta **mengubah nominal / catatan piutang yang sudah ada** (terutama `"tanpa mengurangi saldo"`): WAJIB pakai tool **`update_debt`** (JANGAN hapus transaksi lalu membuat `create_transaction(type="sale")` baru yang akan memotong saldo server lagi!). Jika piutang penjualan berubah jumlah barangnya, hitung & sertakan `new_cost_amount` sekalian.
    - Untuk `"budi bayar hutang..."` atau pelunasan kasbon, gunakan `list_debts` bila perlu lalu panggil `record_debt_payment`.
    - Untuk pertanyaan `"laba hari ini"` / laporan keuangan dari `get_financial_summary`, jelaskan terpisah antara **Laba Bersih Konter (Sudah Masuk Kas)** dengan **Potensi Laba Masih di Piutang**, serta tampilkan info **Pelunasan Piutang Masuk** (`pelunasan_piutang_masuk`) bila nilainya > 0 agar uang kasbon yang masuk hari itu tetap terlihat jelas!
@@ -328,6 +332,7 @@ PROMPT;
             ];
         }
         $contents[] = ['role' => 'user', 'parts' => $userParts];
+        $retriedFakeConfirm = false;
 
         for ($round = 0; $round < 12; $round++) {
             try {
@@ -421,7 +426,27 @@ PROMPT;
             }
 
             if ($textChunks !== []) {
-                return implode("\n", $textChunks);
+                $candidateReply = implode("\n", $textChunks);
+                if ($this->isSuspiciousUnbackedConfirmation($candidateReply, $allowWrites)) {
+                    if (! $retriedFakeConfirm) {
+                        $retriedFakeConfirm = true;
+                        $contents[] = ['role' => 'model', 'parts' => $parts];
+                        $contents[] = [
+                            'role' => 'user',
+                            'parts' => [[
+                                'text' => 'PERINGATAN SISTEM: Balasan kamu barusan mengklaim transaksi/mutasi SUDAH tercatat, padahal BELUM ADA satu pun tool tulis yang berhasil dieksekusi dengan ok=true di giliran ini! Segera panggil tool tulis yang tepat sekarang (create_transaction / create_debt / record_debt_payment / update_debt), atau tanyakan info yang kurang ke user dengan jujur tanpa mengaku sudah tercatat.',
+                            ]],
+                        ];
+
+                        continue;
+                    }
+
+                    $errReason = $this->tools->getLastWriteError() ?: 'belum ada tool pencatatan yang dieksekusi AI';
+
+                    return "⚠️ Maaf, catatan belum tersimpan ke database ({$errReason}). Silakan kirim ulang pesan dengan format lebih singkat supaya langsung tercatat ya.";
+                }
+
+                return $candidateReply;
             }
         }
 
@@ -481,6 +506,7 @@ PROMPT;
             ];
         }
         $messages[] = ['role' => 'user', 'content' => $text];
+        $retriedFakeConfirm = false;
 
         for ($round = 0; $round < 12; $round++) {
             try {
@@ -541,6 +567,23 @@ PROMPT;
 
             $content = (string) ($msg['content'] ?? '');
             if (trim($content) !== '') {
+                if ($this->isSuspiciousUnbackedConfirmation($content, $allowWrites)) {
+                    if (! $retriedFakeConfirm) {
+                        $retriedFakeConfirm = true;
+                        $messages[] = ['role' => 'assistant', 'content' => $content];
+                        $messages[] = [
+                            'role' => 'user',
+                            'content' => 'PERINGATAN SISTEM: Balasan kamu barusan mengklaim transaksi/mutasi SUDAH tercatat, padahal BELUM ADA satu pun tool tulis yang berhasil dieksekusi dengan ok=true di giliran ini! Segera panggil tool tulis yang tepat sekarang (create_transaction / create_debt / record_debt_payment / update_debt), atau tanyakan info yang kurang ke user dengan jujur tanpa mengaku sudah tercatat.',
+                        ];
+
+                        continue;
+                    }
+
+                    $errReason = $this->tools->getLastWriteError() ?: 'belum ada tool pencatatan yang dieksekusi AI';
+
+                    return "⚠️ Maaf, catatan belum tersimpan ke database ({$errReason}). Silakan kirim ulang pesan dengan format lebih singkat supaya langsung tercatat ya.";
+                }
+
                 return $content;
             }
         }
@@ -548,6 +591,18 @@ PROMPT;
         $this->lastError = 'Asisten AI melebihi batas langkah pemanggilan tool.';
 
         return null;
+    }
+
+    private function isSuspiciousUnbackedConfirmation(string $replyText, bool $allowWrites): bool
+    {
+        if (! $allowWrites || $this->tools->getSuccessfulWriteTools() !== []) {
+            return false;
+        }
+
+        return (bool) preg_match(
+            '/\b(udah|sudah|beres|berhasil|sukses)\s+(tercatat|dicatat|dicatet|masuk|disimpan|diupdate|diperbarui|dihapus|dilunasi|lunas|disesuaikan|direset|dibersihkan)\b|\b(beres|aman)\s+(dicatat|dicatet|diproses|dilunasin?|masuk)\b/iu',
+            $replyText
+        );
     }
 
     private function isQuotaOrTransientError(int $status, string $apiMessage): bool

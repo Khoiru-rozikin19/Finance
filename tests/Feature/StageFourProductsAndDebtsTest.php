@@ -997,4 +997,107 @@ TXT;
         $rekapReply = $bot->handleIncomingMessage($user, $user->whatsapp_number, 'rekap', dryRun: true);
         $this->assertStringContainsString('Pelunasan Piutang Masuk Hari Ini: +Rp 54.000', $rekapReply['reply']);
     }
+
+    public function test_fast_path_shortcuts_and_ai_unbacked_confirmation_guardrail(): void
+    {
+        ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+
+        $brimo = Wallet::create([
+            'user_id' => $user->id,
+            'name' => 'Brimo',
+            'type' => 'bank',
+            'balance' => 5000000,
+            'aliases' => ['brimo'],
+            'is_server_balance' => false,
+            'is_active' => true,
+        ]);
+        $dana2 = Wallet::create([
+            'user_id' => $user->id,
+            'name' => 'DANA2',
+            'type' => 'ewallet',
+            'balance' => 1000000,
+            'aliases' => ['dana2', 'd2'],
+            'is_server_balance' => false,
+            'is_active' => true,
+        ]);
+
+        Product::create([
+            'user_id' => $user->id,
+            'server_code' => 'XDCF3',
+            'custom_code' => 'CFC',
+            'category_group' => 'XL',
+            'name' => 'XL Xtra Conference 15GB 7 Hari',
+            'cost_price' => 10550,
+            'sell_price' => 18000,
+        ]);
+
+        $setting = $user->whatsappSetting()->firstOrCreate(['user_id' => $user->id]);
+        $setting->update([
+            'ai_mode' => 'finance',
+            'ai_provider' => 'gemini',
+            'ai_model' => 'gemini-3.5-flash-lite',
+            'ai_api_key' => 'AQ.TestFastPathKey',
+            'default_server_wallet_id' => $server->id,
+        ]);
+
+        $bot = app(\App\Services\WhatsappBotService::class);
+        $cashBefore = $cash->balance;
+        $serverBefore = $server->balance;
+
+        // 1. Fast-Path should handle all these WITHOUT calling Gemini HTTP at all
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::sequence()
+                // Only used at the end for unbacked-confirmation guardrail test
+                ->push([
+                    'candidates' => [[
+                        'content' => ['role' => 'model', 'parts' => [['text' => 'Siap Kin, udah beres dicatat ke Cash ya!']]],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => ['role' => 'model', 'parts' => [['text' => 'Eh maaf, uangnya mau dibayar lewat dompet mana nih Kin?']]],
+                    ]],
+                ], 200),
+        ]);
+
+        // 1a. Product shorthand without wallet -> auto-defaults to Cash
+        $r1 = $bot->handleIncomingMessage($user, '628111111111', 'jual cfc');
+        $this->assertSame('processed', $r1['status']);
+        $this->assertSame($cashBefore + 18000, $cash->fresh()->balance);
+        $this->assertSame($serverBefore - 10550, $server->fresh()->balance);
+
+        // 1b. Multi-line TF shorthand ("tf brimo 900 910\njs d2 150k 155k") -> 0 AI calls, defaults to Cash!
+        $r2 = $bot->handleIncomingMessage($user, '628111111111', "tf brimo 900 910\njs d2 150k 155k");
+        $this->assertSame('processed', $r2['status']);
+        $this->assertSame(5000000 - 900000, $brimo->fresh()->balance);
+        $this->assertSame(1000000 - 150000, $dana2->fresh()->balance);
+        $this->assertSame($cashBefore + 18000 + 910000 + 155000, $cash->fresh()->balance);
+
+        // 1c. Pindah saldo + kasbon + lunas fast-path
+        $r3 = $bot->handleIncomingMessage($user, '628111111111', 'pindah 32k cash ke d2');
+        $this->assertSame('processed', $r3['status']);
+        $this->assertSame(1000000 - 150000 + 32000, $dana2->fresh()->balance);
+
+        $r4 = $bot->handleIncomingMessage($user, '628111111111', 'kasbon rijal cfc 15k');
+        $this->assertSame('processed', $r4['status']);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Rijal',
+            'remaining_amount' => 15000,
+        ]);
+
+        $r5 = $bot->handleIncomingMessage($user, '628111111111', 'rijal lunas brimo');
+        $this->assertSame('processed', $r5['status']);
+        $this->assertSame(5000000 - 900000 + 15000, $brimo->fresh()->balance);
+
+        // Confirm zero AI HTTP requests were made during the 5 fast-path calls
+        Http::assertNothingSent();
+
+        // 2. Guardrail test: if AI tries to reply "udah beres dicatat" WITHOUT executing any write tool,
+        //    AiParserService rejects the fake confirmation and prompts AI to retry honestly!
+        $r6 = $bot->handleIncomingMessage($user, '628111111111', 'isi bensin 30rb');
+        $this->assertSame('chat', $r6['status']);
+        $this->assertStringNotContainsString('udah beres dicatat', $r6['reply']);
+        $this->assertStringContainsString('dompet mana', $r6['reply']);
+    }
 }

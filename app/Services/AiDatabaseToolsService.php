@@ -19,6 +19,12 @@ class AiDatabaseToolsService
     /** @var list<int> */
     private array $touchedTransactionIds = [];
 
+    /** @var list<string> */
+    private array $successfulWriteTools = [];
+
+    /** @var list<string> */
+    private array $failedWriteErrors = [];
+
     public function __construct(
         private readonly LedgerService $ledger,
         private readonly DebtService $debts,
@@ -28,6 +34,25 @@ class AiDatabaseToolsService
     public function resetTurnTracking(): void
     {
         $this->touchedTransactionIds = [];
+        $this->successfulWriteTools = [];
+        $this->failedWriteErrors = [];
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getSuccessfulWriteTools(): array
+    {
+        return $this->successfulWriteTools;
+    }
+
+    public function getLastWriteError(): ?string
+    {
+        if ($this->failedWriteErrors === []) {
+            return null;
+        }
+
+        return $this->failedWriteErrors[count($this->failedWriteErrors) - 1];
     }
 
     public function getLastTouchedTransactionId(): ?int
@@ -410,7 +435,7 @@ class AiDatabaseToolsService
         }
 
         try {
-            return match ($name) {
+            $result = match ($name) {
                 'get_wallets' => $this->toolGetWallets($user, (bool) ($args['include_archived'] ?? false)),
                 'query_transactions' => $this->toolQueryTransactions($user, $args),
                 'get_financial_summary' => $this->toolGetFinancialSummary($user, $args),
@@ -434,8 +459,18 @@ class AiDatabaseToolsService
                 default => ['ok' => false, 'error' => "Tool '{$name}' tidak dikenal."],
             };
         } catch (Throwable $e) {
-            return ['ok' => false, 'error' => $e->getMessage()];
+            $result = ['ok' => false, 'error' => $e->getMessage()];
         }
+
+        if (in_array($name, $writeTools, true)) {
+            if (($result['ok'] ?? false) === true) {
+                $this->successfulWriteTools[] = $name;
+            } else {
+                $this->failedWriteErrors[] = (string) ($result['error'] ?? 'Operasi gagal.');
+            }
+        }
+
+        return $result;
     }
 
     /**

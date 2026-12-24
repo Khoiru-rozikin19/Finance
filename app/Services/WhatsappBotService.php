@@ -13,6 +13,7 @@ use App\Models\WaLog;
 use App\Models\WhatsappSetting;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 class WhatsappBotService
@@ -110,6 +111,14 @@ class WhatsappBotService
                     'reply' => $commandReply,
                     'transaction' => null,
                 ];
+            }
+        }
+
+        // 1b. Hybrid Fast-Path for concise repetitive konter shorthands (runs in finance mode when no image & no @alias)
+        if ($imageBase64 === null && $forcedProfile === null && $aiMode === 'finance') {
+            $fastResult = $this->tryHandleFastPath($user, $setting, $senderNumber, $text, $dryRun);
+            if ($fastResult !== null) {
+                return $fastResult;
             }
         }
 
@@ -1530,7 +1539,555 @@ class WhatsappBotService
             }
         }
 
+        $segments = preg_split('/[\/,]+/', mb_strtolower($wallet->name)) ?: [];
+        foreach ($segments as $seg) {
+            $seg = trim($seg);
+            if (mb_strlen($seg) >= 3 && $seg === $needle) {
+                return true;
+            }
+        }
+
         return false;
+    }
+
+    /**
+     * Fast-Path deterministic parser for frequent konter shorthand messages (single or multi-line).
+     *
+     * @return array{status: string, reply: string, transaction?: Transaction|null, log?: WaLog}|null
+     */
+    private function tryHandleFastPath(
+        User $user,
+        WhatsappSetting $setting,
+        string $senderNumber,
+        string $text,
+        bool $dryRun
+    ): ?array {
+        $lines = collect(preg_split('/\r\n|\r|\n/', $text) ?: [])
+            ->map(fn (string $l) => trim($l))
+            ->filter(fn (string $l) => $l !== '')
+            ->values();
+
+        if ($lines->isEmpty() || $lines->count() > 10) {
+            return null;
+        }
+
+        $wallets = $user->wallets()->where('is_active', true)->get();
+        if ($wallets->isEmpty()) {
+            return null;
+        }
+
+        $categories = $user->categories()->get();
+        $serverWallet = $setting->defaultServerWallet
+            ?? $wallets->firstWhere('is_server_balance', true);
+        $cashWallet = $wallets->where('is_server_balance', false)->first(
+            fn (Wallet $w) => $w->type === 'cash' || mb_strtolower(trim($w->name)) === 'cash'
+        );
+
+        $actions = [];
+        foreach ($lines as $line) {
+            $parsed = $this->parseFastPathLine($user, $line, $wallets, $categories, $serverWallet, $cashWallet);
+            if ($parsed === null) {
+                return null;
+            }
+            $actions[] = $parsed;
+        }
+
+        if ($dryRun) {
+            $previewLines = ['🔍 *Preview Fast-Path Instan* ('.$lines->count().' baris)'];
+            foreach ($actions as $i => $act) {
+                $num = $i + 1;
+                if ($act['kind'] === 'debt_payment') {
+                    $amtLabel = $act['amount'] > 0
+                        ? 'Rp '.number_format((int) $act['amount'], 0, ',', '.')
+                        : 'Lunas Penuh';
+                    $previewLines[] = "{$num}. Pelunasan *{$act['debtor_name']}* ({$amtLabel}) → {$act['wallet_name']}";
+                } else {
+                    $p = $act['payload'];
+                    $extra = ($p['type'] === 'sale')
+                        ? ' · Modal Rp '.number_format((int) $p['cost_amount'], 0, ',', '.').' · Laba +Rp '.number_format((int) $p['amount'] - (int) $p['cost_amount'], 0, ',', '.')
+                        : '';
+                    $previewLines[] = "{$num}. *{$p['title']}* · Rp ".number_format((int) $p['amount'], 0, ',', '.').$extra;
+                }
+            }
+
+            return [
+                'status' => 'preview',
+                'reply' => implode("\n", $previewLines),
+                'transaction' => null,
+            ];
+        }
+
+        $recordedTxs = [];
+        $recordedPayments = [];
+
+        try {
+            DB::transaction(function () use ($user, $actions, $text, &$recordedTxs, &$recordedPayments): void {
+                foreach ($actions as $act) {
+                    if ($act['kind'] === 'debt_payment') {
+                        $res = $this->debts->recordPaymentByName(
+                            $user,
+                            $act['debtor_name'],
+                            (int) $act['amount'],
+                            $act['wallet'],
+                            'receivable',
+                            $act['raw_line']
+                        );
+                        $recordedPayments[] = $res;
+                    } else {
+                        $payload = $act['payload'];
+                        $payload['source'] = 'wa_rule';
+                        $payload['raw_message'] = count($actions) === 1 ? $text : $act['raw_line'];
+                        $recordedTxs[] = $this->ledger->recordTransaction($user, $payload);
+                    }
+                }
+            });
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+
+        $lastTx = $recordedTxs !== [] ? $recordedTxs[count($recordedTxs) - 1] : null;
+        $reply = $this->formatFastPathReply($user, $recordedTxs, $recordedPayments);
+
+        $log = WaLog::create([
+            'user_id' => $user->id,
+            'sender_number' => $senderNumber,
+            'message_type' => 'text',
+            'raw_message' => $text,
+            'parsed_payload' => [
+                'mode' => 'fast_path',
+                'count' => count($actions),
+                'reply' => $reply,
+            ],
+            'status' => 'processed',
+            'transaction_id' => $lastTx?->id,
+        ]);
+
+        return [
+            'status' => 'processed',
+            'reply' => $reply,
+            'transaction' => $lastTx,
+            'log' => $log,
+        ];
+    }
+
+    /**
+     * @param  Collection<int, Wallet>  $wallets
+     * @param  Collection<int, Category>  $categories
+     * @return array<string, mixed>|null
+     */
+    private function parseFastPathLine(
+        User $user,
+        string $line,
+        Collection $wallets,
+        Collection $categories,
+        ?Wallet $serverWallet,
+        ?Wallet $cashWallet
+    ): ?array {
+        $saleCat = $categories->firstWhere('type', 'sale');
+        $transferCat = $categories->firstWhere('type', 'transfer');
+
+        // 1. TF / Jasa TF / Jual Saldo: "tf brimo 900k 910k", "tf brimo 900 910", "js dana2 150k 155k cash"
+        if (preg_match('/^(?:tf|jasa\s*tf|js|jual\s*saldo)\s+(?:modal\s+)?([a-z0-9._\/-]+)\s+([0-9.,]+(?:k|rb|ribu|jt|juta)?)\s+(?:jual\s+)?([0-9.,]+(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $sourceWallet = $this->findFastWallet($m[1], $wallets);
+            if (! $sourceWallet) {
+                return null;
+            }
+
+            $pair = $this->parseSmartKonterPair($m[2], $m[3]);
+            if ($pair === null) {
+                return null;
+            }
+            [$modal, $sell] = $pair;
+
+            $destWallet = ! empty($m[4]) ? $this->findFastWallet($m[4], $wallets) : $cashWallet;
+            if (! $destWallet || $destWallet->id === $sourceWallet->id) {
+                return null;
+            }
+
+            return [
+                'kind' => 'transaction',
+                'raw_line' => $line,
+                'payload' => [
+                    'scope' => 'konter',
+                    'type' => 'sale',
+                    'title' => "Jasa TF / Saldo ({$sourceWallet->name})",
+                    'amount' => $sell,
+                    'cost_amount' => $modal,
+                    'wallet_id' => $destWallet->id,
+                    'target_wallet_id' => $sourceWallet->id,
+                    'category_id' => $saleCat?->id,
+                ],
+            ];
+        }
+
+        // 2a. Pindah saldo: "pindah 32k cash ke dana2" / "pindah saldo 73k dari cash ke dana2"
+        if (preg_match('/^(?:pindah(?:\s+saldo)?|tf(?:\s+saldo)?)\s+([0-9.,]+(?:k|rb|ribu|jt|juta)?)\s+(?:dari\s+)?([a-z0-9._\/-]+)\s+(?:ke|->)\s+([a-z0-9._\/-]+)$/iu', $line, $m)) {
+            $amount = $this->parseFastAmount($m[1], allowBareHundreds: false);
+            $from = $this->findFastWallet($m[2], $wallets);
+            $to = $this->findFastWallet($m[3], $wallets);
+            if ($amount === null || ! $from || ! $to || $from->id === $to->id) {
+                return null;
+            }
+
+            return [
+                'kind' => 'transaction',
+                'raw_line' => $line,
+                'payload' => [
+                    'scope' => ($to->is_server_balance || $from->is_server_balance) ? 'konter' : ($transferCat?->scope ?? 'pribadi'),
+                    'type' => 'transfer',
+                    'title' => "Pindah Saldo {$from->name} → {$to->name}",
+                    'amount' => $amount,
+                    'cost_amount' => 0,
+                    'wallet_id' => $from->id,
+                    'target_wallet_id' => $to->id,
+                    'category_id' => $transferCat?->id,
+                ],
+            ];
+        }
+
+        // 2b. Pindah saldo: "pindah saldo dari brimo ke ok sebesar 518.428" / "tf cash brimo 6.8jt"
+        if (preg_match('/^(?:pindah(?:\s+saldo)?|tf(?:\s+saldo)?)\s+(?:dari\s+)?([a-z0-9._\/-]+)\s+(?:ke\s+|->\s*)?([a-z0-9._\/-]+)\s+(?:sebesar\s+)?([0-9.,]+(?:k|rb|ribu|jt|juta)?)$/iu', $line, $m)) {
+            $from = $this->findFastWallet($m[1], $wallets);
+            $to = $this->findFastWallet($m[2], $wallets);
+            $amount = $this->parseFastAmount($m[3], allowBareHundreds: false);
+            if ($amount === null || ! $from || ! $to || $from->id === $to->id) {
+                return null;
+            }
+
+            return [
+                'kind' => 'transaction',
+                'raw_line' => $line,
+                'payload' => [
+                    'scope' => ($to->is_server_balance || $from->is_server_balance) ? 'konter' : ($transferCat?->scope ?? 'pribadi'),
+                    'type' => 'transfer',
+                    'title' => "Pindah Saldo {$from->name} → {$to->name}",
+                    'amount' => $amount,
+                    'cost_amount' => 0,
+                    'wallet_id' => $from->id,
+                    'target_wallet_id' => $to->id,
+                    'category_id' => $transferCat?->id,
+                ],
+            ];
+        }
+
+        // 3. Jual produk terdaftar: "jual cfc", "jual cfc cash", "jual cfc d2", "jual cfc 15k cash"
+        if (preg_match('/^(?:jual|j)\s+([a-z0-9._-]+)(?:\s+(?:harga\s+)?([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)|[0-9]{4,}|[0-9]{1,3}(?:\.[0-9]{3})+))?(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $product = $this->findExactProduct($user, $m[1]);
+            if (! $product || ! $serverWallet) {
+                return null;
+            }
+
+            $sellPrice = ! empty($m[2])
+                ? $this->parseFastAmount($m[2], allowBareHundreds: false)
+                : (int) ($product->sell_price ?? 0);
+
+            if ($sellPrice === null || $sellPrice <= 0) {
+                return null;
+            }
+
+            $destWallet = ! empty($m[3]) ? $this->findFastWallet($m[3], $wallets) : $cashWallet;
+            if (! $destWallet) {
+                return null;
+            }
+
+            $code = $product->activeCode();
+
+            return [
+                'kind' => 'transaction',
+                'raw_line' => $line,
+                'payload' => [
+                    'scope' => 'konter',
+                    'type' => 'sale',
+                    'product_id' => $product->id,
+                    'title' => "{$code} · {$product->name}",
+                    'amount' => $sellPrice,
+                    'cost_amount' => (int) $product->cost_price,
+                    'wallet_id' => $destWallet->id,
+                    'target_wallet_id' => $serverWallet->id,
+                    'category_id' => $saleCat?->id,
+                ],
+            ];
+        }
+
+        // 4. Kasbon produk terdaftar: "kasbon rijal cfc", "kasbon rijal cfc 15k"
+        if (preg_match('/^(?:kasbon|kb)\s+([a-z][a-z\s.]{1,40}?)\s+([a-z0-9._-]+)(?:\s+(?:harga\s+)?([0-9.,]+(?:k|rb|ribu|jt|juta)?))?$/iu', $line, $m)) {
+            $product = $this->findExactProduct($user, $m[2]);
+            if (! $product || ! $serverWallet) {
+                return null;
+            }
+
+            $sellPrice = ! empty($m[3])
+                ? $this->parseFastAmount($m[3], allowBareHundreds: true)
+                : (int) ($product->sell_price ?? 0);
+
+            if ($sellPrice === null || $sellPrice <= 0) {
+                return null;
+            }
+
+            $debtorName = DebtService::formatDisplayName($m[1]);
+            $code = $product->activeCode();
+
+            return [
+                'kind' => 'transaction',
+                'raw_line' => $line,
+                'payload' => [
+                    'scope' => 'konter',
+                    'type' => 'sale',
+                    'product_id' => $product->id,
+                    'title' => "{$code} · {$product->name} (Hutang {$debtorName})",
+                    'amount' => $sellPrice,
+                    'cost_amount' => (int) $product->cost_price,
+                    'debt_amount' => $sellPrice,
+                    'debtor_name' => $debtorName,
+                    'wallet_id' => null,
+                    'target_wallet_id' => $serverWallet->id,
+                    'category_id' => $saleCat?->id,
+                ],
+            ];
+        }
+
+        // 5. Pelunasan hutang eksplisit dompet: "eca lunas cash", "rijal lunasin jago", "dimas bayar 50k cash"
+        $debtPayMatch = null;
+        if (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:lunas|lunasin|lunasi)\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+)$/iu', $line, $m)) {
+            $debtPayMatch = ['name' => $m[1], 'amount_token' => null, 'wallet_token' => $m[2]];
+        } elseif (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:bayar(?:\s+(?:hutang|utang))?)\s+([0-9.,]+(?:k|rb|ribu|jt|juta)?)\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+)$/iu', $line, $m)) {
+            $debtPayMatch = ['name' => $m[1], 'amount_token' => $m[2], 'wallet_token' => $m[3]];
+        }
+
+        if ($debtPayMatch !== null) {
+            $wallet = $this->findFastWallet($debtPayMatch['wallet_token'], $wallets);
+            if (! $wallet) {
+                return null;
+            }
+
+            $normalized = DebtService::normalizeName($debtPayMatch['name']);
+            $openDebts = Debt::where('user_id', $user->id)
+                ->where('type', 'receivable')
+                ->whereIn('status', ['unpaid', 'partial'])
+                ->where('remaining_amount', '>', 0)
+                ->where('normalized_name', $normalized)
+                ->get();
+
+            if ($openDebts->isEmpty()) {
+                $openDebts = Debt::where('user_id', $user->id)
+                    ->where('type', 'receivable')
+                    ->whereIn('status', ['unpaid', 'partial'])
+                    ->where('remaining_amount', '>', 0)
+                    ->where('normalized_name', 'like', '%'.$normalized.'%')
+                    ->get();
+            }
+
+            if ($openDebts->isEmpty() || $openDebts->pluck('normalized_name')->unique()->count() !== 1) {
+                return null;
+            }
+
+            $totalRemaining = (int) $openDebts->sum('remaining_amount');
+            $payAmount = $debtPayMatch['amount_token'] !== null
+                ? $this->parseFastAmount($debtPayMatch['amount_token'], allowBareHundreds: false)
+                : $totalRemaining;
+
+            if ($payAmount === null || $payAmount <= 0 || $payAmount > $totalRemaining) {
+                return null;
+            }
+
+            return [
+                'kind' => 'debt_payment',
+                'raw_line' => $line,
+                'debtor_name' => $openDebts->first()->debtor_name,
+                'amount' => $payAmount,
+                'wallet' => $wallet,
+                'wallet_name' => $wallet->name,
+            ];
+        }
+
+        return null;
+    }
+
+    private function findFastWallet(string $token, Collection $wallets): ?Wallet
+    {
+        $needle = trim(mb_strtolower($token));
+        if ($needle === '') {
+            return null;
+        }
+
+        $matches = $wallets->filter(fn (Wallet $w) => $this->walletMatchesTerm($w, $needle))->values();
+
+        return $matches->count() === 1 ? $matches->first() : null;
+    }
+
+    private function findExactProduct(User $user, string $code): ?Product
+    {
+        $needle = mb_strtolower(trim($code));
+        if ($needle === '') {
+            return null;
+        }
+
+        return $user->products()
+            ->where(function ($q) use ($needle): void {
+                $q->whereRaw('LOWER(custom_code) = ?', [$needle])
+                    ->orWhereRaw('LOWER(server_code) = ?', [$needle]);
+            })
+            ->first();
+    }
+
+    private function parseFastAmount(string $raw, bool $allowBareHundreds = true): ?int
+    {
+        $clean = mb_strtolower(trim($raw));
+        if ($clean === '') {
+            return null;
+        }
+
+        $multiplier = 1;
+        if (str_ends_with($clean, 'juta')) {
+            $multiplier = 1000000;
+            $clean = substr($clean, 0, -4);
+        } elseif (str_ends_with($clean, 'jt')) {
+            $multiplier = 1000000;
+            $clean = substr($clean, 0, -2);
+        } elseif (str_ends_with($clean, 'ribu')) {
+            $multiplier = 1000;
+            $clean = substr($clean, 0, -4);
+        } elseif (str_ends_with($clean, 'rb')) {
+            $multiplier = 1000;
+            $clean = substr($clean, 0, -2);
+        } elseif (str_ends_with($clean, 'k')) {
+            $multiplier = 1000;
+            $clean = substr($clean, 0, -1);
+        }
+
+        $clean = trim($clean);
+        if ($clean === '' || ! preg_match('/^[0-9.,]+$/', $clean)) {
+            return null;
+        }
+
+        if ($multiplier > 1) {
+            $normalized = str_replace(',', '.', $clean);
+            if (! is_numeric($normalized)) {
+                return null;
+            }
+            $value = (int) round((float) $normalized * $multiplier);
+
+            return $value > 0 ? $value : null;
+        }
+
+        $digitsOnly = str_replace(['.', ','], '', $clean);
+        if (! ctype_digit($digitsOnly)) {
+            return null;
+        }
+
+        $val = (int) $digitsOnly;
+        if ($val <= 0) {
+            return null;
+        }
+
+        if (! $allowBareHundreds && $val < 1000) {
+            return null;
+        }
+
+        if ($allowBareHundreds && $val >= 10 && $val < 1000) {
+            $val *= 1000;
+        }
+
+        return $val;
+    }
+
+    /**
+     * @return array{0: int, 1: int}|null
+     */
+    private function parseSmartKonterPair(string $modalTok, string $sellTok): ?array
+    {
+        $modalHasSuffix = (bool) preg_match('/(k|rb|ribu|jt|juta)$/i', trim($modalTok));
+        $sellHasSuffix = (bool) preg_match('/(k|rb|ribu|jt|juta)$/i', trim($sellTok));
+
+        $modalBare = ! $modalHasSuffix && ctype_digit(str_replace(['.', ','], '', trim($modalTok)))
+            ? (int) str_replace(['.', ','], '', trim($modalTok))
+            : null;
+        $sellBare = ! $sellHasSuffix && ctype_digit(str_replace(['.', ','], '', trim($sellTok)))
+            ? (int) str_replace(['.', ','], '', trim($sellTok))
+            : null;
+
+        $modal = $this->parseFastAmount($modalTok, allowBareHundreds: true);
+        $sell = $this->parseFastAmount($sellTok, allowBareHundreds: true);
+
+        if ($modal === null || $sell === null) {
+            return null;
+        }
+
+        // Handle e.g. "29.299 33k" or "150k 155" cleanly
+        if ($modal >= 10000 && $sellBare !== null && $sellBare >= 10 && $sellBare < 1000) {
+            $sell = $sellBare * 1000;
+        }
+        if ($sell >= 10000 && $modalBare !== null && $modalBare >= 10 && $modalBare < 1000) {
+            $modal = $modalBare * 1000;
+        }
+
+        if ($modal <= 0 || $sell < $modal) {
+            return null;
+        }
+
+        return [$modal, $sell];
+    }
+
+    /**
+     * @param  list<Transaction>  $txs
+     * @param  list<array<string, mixed>>  $payments
+     */
+    private function formatFastPathReply(User $user, array $txs, array $payments): string
+    {
+        if (count($txs) === 1 && $payments === []) {
+            return str_replace('✅ *Transaksi Tercatat*', '⚡ *Tercatat Instan*', $this->formatSuccessReply($txs[0]));
+        }
+
+        $lines = ['⚡ *Tercatat Instan ('.(count($txs) + count($payments)).' Mutasi)*'];
+        $touchedWalletIds = collect();
+
+        foreach ($txs as $i => $tx) {
+            $tx->loadMissing(['wallet', 'targetWallet', 'debt']);
+            $n = $i + 1;
+            if ($tx->type === 'sale') {
+                $profit = $tx->profitAmount();
+                $sign = $profit >= 0 ? '+' : '-';
+                $dest = $tx->debt_amount > 0 && $tx->debt
+                    ? 'Piutang '.$tx->debt->debtor_name
+                    : ($tx->wallet?->name ?? 'Cash');
+                $lines[] = "{$n}. *{$tx->title}*: Rp ".number_format($tx->amount, 0, ',', '.')." → {$dest} (Modal Rp ".number_format($tx->cost_amount, 0, ',', '.').", Laba *{$sign}Rp ".number_format(abs($profit), 0, ',', '.').'*)';
+            } elseif ($tx->type === 'transfer') {
+                $lines[] = "{$n}. *{$tx->title}*: Rp ".number_format($tx->amount, 0, ',', '.');
+            }
+            if ($tx->wallet_id) {
+                $touchedWalletIds->push($tx->wallet_id);
+            }
+            if ($tx->target_wallet_id) {
+                $touchedWalletIds->push($tx->target_wallet_id);
+            }
+        }
+
+        foreach ($payments as $p) {
+            $statusLabel = ($p['remaining_after'] ?? 0) === 0
+                ? 'Lunas'
+                : 'Sisa Rp '.number_format((int) $p['remaining_after'], 0, ',', '.');
+            $lines[] = '• Pelunasan *'.$p['debtor_name'].'*: +Rp '.number_format((int) $p['paid_now'], 0, ',', '.').' → '.($p['wallet_name'] ?? '-')." ({$statusLabel})";
+            if (! empty($p['wallet_name'])) {
+                $pw = $user->wallets()->where('name', $p['wallet_name'])->first();
+                if ($pw) {
+                    $touchedWalletIds->push($pw->id);
+                }
+            }
+        }
+
+        $wallets = $user->wallets()
+            ->where('is_active', true)
+            ->when($touchedWalletIds->isNotEmpty(), fn ($q) => $q->whereIn('id', $touchedWalletIds->unique()->all()))
+            ->get();
+
+        if ($wallets->isNotEmpty()) {
+            $lines[] = '---';
+            foreach ($wallets as $w) {
+                $lines[] = '• Saldo '.$w->name.': Rp '.number_format($w->balance, 0, ',', '.');
+            }
+        }
+
+        return implode("\n", $lines);
     }
 
     /**
