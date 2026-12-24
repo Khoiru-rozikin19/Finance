@@ -985,5 +985,16 @@ TXT;
         $this->assertSame($baseRealized + 29800, $afterSummary['konter']['laba_kotor_penjualan_lunas']);
         $this->assertSame($basePending, $afterSummary['konter']['potensi_laba_masih_piutang']);
         $this->assertSame($baseNet + 29800, $afterSummary['konter']['laba_bersih']);
+        $this->assertSame(54000, $afterSummary['arus_hutang_piutang']['pelunasan_piutang_masuk']);
+
+        // Dashboard and WA rekap command also display debt payments collected in the period
+        $dashAfterPay = $this->actingAs($user)->get('/?scope=konter');
+        $dashAfterPay->assertStatus(200)
+            ->assertSee('Pelunasan piutang masuk: Rp 54.000');
+        $this->assertSame(54000, $dashAfterPay->viewData('summary')['receivable_paid_period']);
+
+        $bot = app(\App\Services\WhatsappBotService::class);
+        $rekapReply = $bot->handleIncomingMessage($user, $user->whatsapp_number, 'rekap', dryRun: true);
+        $this->assertStringContainsString('Pelunasan Piutang Masuk Hari Ini: +Rp 54.000', $rekapReply['reply']);
     }
 }

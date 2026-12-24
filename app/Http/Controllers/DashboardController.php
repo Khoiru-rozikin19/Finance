@@ -63,6 +63,10 @@ class DashboardController extends Controller
         $konterExpense = (int) $periodTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
         $konterNetProfit = $saleGrossProfit + $konterIncome - $konterExpense;
         $waTxCount = $periodTx->filter(fn (Transaction $t) => $t->isFromWhatsapp())->count();
+        $receivablePaidPeriod = (int) $user->debtPayments()
+            ->where('paid_at', '>=', $startAt)
+            ->whereHas('debt', fn ($q) => $q->where('type', 'receivable'))
+            ->sum('amount');
 
         // Monthly budgets (current month) with spent computed from DB transactions
         $monthKey = $now->format('Y-m');
@@ -191,6 +195,7 @@ class DashboardController extends Controller
                 'konter_net_profit' => $konterNetProfit,
                 'sale_gross_profit' => $saleGrossProfit,
                 'sale_pending_debt_profit' => $salePendingDebtProfit,
+                'receivable_paid_period' => $receivablePaidPeriod,
                 'wa_tx_count' => $waTxCount,
             ],
         ]);

@@ -72,6 +72,11 @@ class User extends Authenticatable
         return $this->hasMany(Debt::class);
     }
 
+    public function debtPayments(): HasMany
+    {
+        return $this->hasMany(DebtPayment::class);
+    }
+
     public function aiProfiles(): HasMany
     {
         return $this->hasMany(AiProfile::class)->orderByDesc('is_default')->orderBy('sort_order')->orderBy('id');

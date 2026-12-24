@@ -85,9 +85,18 @@
                     <span class="text-xs font-medium text-muted">{{ $scope === 'konter' ? 'Omzet Penjualan' : 'Uang Masuk' }}</span>
                     <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" aria-hidden="true">↓</span>
                 </div>
-                <div class="flex items-end justify-between gap-2">
-                    <div class="font-mono-num text-base sm:text-xl font-bold tracking-tight text-emerald-700 dark:text-emerald-400">Rp {{ number_format($summary['income_period'], 0, ',', '.') }}</div>
-                    <a href="#riwayat-transaksi" aria-label="Lihat pemasukan" class="text-sm text-muted hover:text-[var(--primary)]">→</a>
+                <div>
+                    <div class="flex items-end justify-between gap-2">
+                        <div class="font-mono-num text-base sm:text-xl font-bold tracking-tight text-emerald-700 dark:text-emerald-400">Rp {{ number_format($summary['income_period'], 0, ',', '.') }}</div>
+                        <a href="#riwayat-transaksi" aria-label="Lihat pemasukan" class="text-sm text-muted hover:text-[var(--primary)]">→</a>
+                    </div>
+                    @if (($summary['receivable_paid_period'] ?? 0) > 0)
+                        <div class="text-[10.5px] mt-0.5 font-mono-num">
+                            <a href="{{ route('debts.index', ['tab' => 'paid']) }}" class="font-semibold text-emerald-700 dark:text-emerald-300 no-underline hover:underline">
+                                + Pelunasan piutang masuk: Rp {{ number_format($summary['receivable_paid_period'], 0, ',', '.') }} →
+                            </a>
+                        </div>
+                    @endif
                 </div>
             </article>
 

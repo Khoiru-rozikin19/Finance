@@ -569,6 +569,10 @@ class WhatsappBotService
             $konterExpense = (int) $todayTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
             $netProfit = $grossProfit + $konterIncome - $konterExpense;
             $pribadiExpense = (int) $todayTx->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
+            $receivablePaidToday = (int) $user->debtPayments()
+                ->where('paid_at', '>=', $todayStart)
+                ->whereHas('debt', fn ($q) => $q->where('type', 'receivable'))
+                ->sum('amount');
 
             $lines = [
                 '📊 *Rekap Hari Ini ('.CarbonImmutable::now()->format('d M Y').')*',
@@ -578,6 +582,9 @@ class WhatsappBotService
             ];
             if ($pendingProfit > 0) {
                 $lines[] = '• Potensi Laba di Piutang: +Rp '.number_format($pendingProfit, 0, ',', '.').' (belum dibayar)';
+            }
+            if ($receivablePaidToday > 0) {
+                $lines[] = '• Pelunasan Piutang Masuk Hari Ini: +Rp '.number_format($receivablePaidToday, 0, ',', '.');
             }
             $lines[] = '• Pengeluaran Pribadi: Rp '.number_format($pribadiExpense, 0, ',', '.');
 
@@ -595,6 +602,10 @@ class WhatsappBotService
             $konterExpense = (int) $monthTx->where('scope', 'konter')->where('type', 'expense')->sum('amount');
             $netProfit = $grossProfit + $konterIncome - $konterExpense;
             $pribadiExpense = (int) $monthTx->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
+            $receivablePaidMonth = (int) $user->debtPayments()
+                ->where('paid_at', '>=', $monthStart)
+                ->whereHas('debt', fn ($q) => $q->where('type', 'receivable'))
+                ->sum('amount');
 
             $lines = [
                 '📈 *Rekap Bulan '.CarbonImmutable::now()->translatedFormat('F Y').'*',
@@ -603,6 +614,9 @@ class WhatsappBotService
             ];
             if ($pendingProfit > 0) {
                 $lines[] = '• Potensi Laba di Piutang: +Rp '.number_format($pendingProfit, 0, ',', '.').' (belum dibayar)';
+            }
+            if ($receivablePaidMonth > 0) {
+                $lines[] = '• Pelunasan Piutang Masuk: +Rp '.number_format($receivablePaidMonth, 0, ',', '.');
             }
             $lines[] = '• Pengeluaran Pribadi: Rp '.number_format($pribadiExpense, 0, ',', '.');
 

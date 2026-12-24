@@ -578,6 +578,14 @@ class AiDatabaseToolsService
 
         $pribadiIncome = (int) $rows->where('scope', 'pribadi')->where('type', 'income')->sum('amount');
         $pribadiExpense = (int) $rows->where('scope', 'pribadi')->where('type', 'expense')->sum('amount');
+        $receivablePaidPeriod = (int) $user->debtPayments()
+            ->whereBetween('paid_at', [$start, $end])
+            ->whereHas('debt', fn (Builder $q) => $q->where('type', 'receivable'))
+            ->sum('amount');
+        $payablePaidPeriod = (int) $user->debtPayments()
+            ->whereBetween('paid_at', [$start, $end])
+            ->whereHas('debt', fn (Builder $q) => $q->where('type', 'payable'))
+            ->sum('amount');
 
         $byCategory = $rows->where('type', 'expense')
             ->groupBy(fn (Transaction $t) => ($t->category?->name ?? 'Tanpa Kategori')." ({$t->scope})")
@@ -608,6 +616,10 @@ class AiDatabaseToolsService
             'pribadi' => [
                 'pemasukan' => $pribadiIncome,
                 'pengeluaran' => $pribadiExpense,
+            ],
+            'arus_hutang_piutang' => [
+                'pelunasan_piutang_masuk' => $receivablePaidPeriod,
+                'pembayaran_hutang_keluar' => $payablePaidPeriod,
             ],
             'pengeluaran_per_kategori' => $byCategory,
         ];
