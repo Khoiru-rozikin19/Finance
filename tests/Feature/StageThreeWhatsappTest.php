@@ -60,6 +60,7 @@ class StageThreeWhatsappTest extends TestCase
         config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
 
         $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $user->whatsappSetting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
         $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
         $bca = Wallet::where('user_id', $user->id)->where('name', 'Bank BCA')->firstOrFail();
         $server = Wallet::where('user_id', $user->id)->where('name', 'Saldo Server Pulsa')->firstOrFail();
@@ -208,6 +209,7 @@ class StageThreeWhatsappTest extends TestCase
         config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
 
         $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $user->whatsappSetting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
         $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
         $startCash = $cash->balance;
 
@@ -306,6 +308,7 @@ class StageThreeWhatsappTest extends TestCase
         config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
 
         $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $user->whatsappSetting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
         $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
         $dana = Wallet::where('user_id', $user->id)->where('name', 'DANA & GoPay')->firstOrFail();
 
@@ -334,5 +337,82 @@ class StageThreeWhatsappTest extends TestCase
         $this->assertSame(3000, $tx->profitAmount());
         $this->assertStringContainsString('Saldo Cash / Laci Konter', (string) $res->json('reply'));
         $this->assertStringContainsString('Saldo DANA & GoPay', (string) $res->json('reply'));
+    }
+
+    public function test_fast_path_non_profit_balance_adjustments_do_not_affect_profit_or_omzet(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $user->whatsappSetting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
+        $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
+        $dana = Wallet::where('user_id', $user->id)->where('name', 'DANA & GoPay')->firstOrFail();
+
+        $startCash = $cash->balance;
+        $startDana = $dana->balance;
+
+        // 1. Add balance without profit: "tambah dana 1050k modal tambahan"
+        $resAdd = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'tambah dana 1050k modal tambahan',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $dana->refresh();
+        $this->assertSame($startDana + 1050000, $dana->balance);
+        $txAdd = Transaction::findOrFail($resAdd->json('transaction_id'));
+        $this->assertSame('adjustment', $txAdd->type);
+        $this->assertSame(1050000, $txAdd->balance_delta);
+        $this->assertSame(1050000, $txAdd->amount);
+        $this->assertStringContainsString('Non-Laba', (string) $resAdd->json('reply'));
+
+        // 2. Subtract balance without expense: "kurang c 50k salah hitung"
+        $resSub = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'kurang c 50k salah hitung',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $cash->refresh();
+        $this->assertSame($startCash - 50000, $cash->balance);
+        $txSub = Transaction::findOrFail($resSub->json('transaction_id'));
+        $this->assertSame('adjustment', $txSub->type);
+        $this->assertSame(-50000, $txSub->balance_delta);
+
+        // 3. Opname target balance: "opname c 2000k"
+        $resOpname = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'opname c 2000k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $cash->refresh();
+        $this->assertSame(2000000, $cash->balance);
+        $txOp = Transaction::findOrFail($resOpname->json('transaction_id'));
+        $this->assertSame('adjustment', $txOp->type);
+        $this->assertSame(2000000 - ($startCash - 50000), $txOp->balance_delta);
+
+        // 4. Deleting txAdd cleanly reverts +1.050.000 from DANA
+        app(\App\Services\LedgerService::class)->deleteTransaction($user, $txAdd);
+        $dana->refresh();
+        $this->assertSame($startDana, $dana->balance);
+
+        // 5. AiDatabaseToolsService adjust_wallet_balance also supports relative delta
+        $toolsService = app(\App\Services\AiDatabaseToolsService::class);
+        $aiAdj = $toolsService->execute($user, 'adjust_wallet_balance', [
+            'wallet_name' => 'DANA',
+            'delta' => 250000,
+            'notes' => 'Tambah modal',
+        ], allowWrites: true);
+        $this->assertTrue($aiAdj['ok']);
+        $this->assertSame($startDana + 250000, $aiAdj['new_balance']);
+        $this->assertFalse($aiAdj['counted_as_income_or_expense']);
     }
 }

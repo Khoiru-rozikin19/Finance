@@ -346,15 +346,16 @@ class AiDatabaseToolsService
             ],
             [
                 'name' => 'adjust_wallet_balance',
-                'description' => 'Opname / sesuaikan saldo suatu dompet ke nominal fisik nyata saat ini dan catat selisihnya sebagai penyesuaian non-arus-kas (bukan pemasukan atau pengeluaran).',
+                'description' => 'Opname saldo akhir atau tambah/kurangi saldo suatu dompet secara non-arus-kas (tanpa dihitung pemasukan, omzet, laba, atau pengeluaran). Gunakan delta untuk menambah/mengurangi nominal tertentu (contoh +1050000 atau -50000), atau actual_balance untuk menyamakan ke saldo fisik total.',
                 'parameters' => [
                     'type' => 'OBJECT',
                     'properties' => [
                         'wallet_name' => ['type' => 'STRING', 'description' => 'Nama atau alias dompet.'],
-                        'actual_balance' => ['type' => 'INTEGER', 'description' => 'Saldo nyata terbaru dalam rupiah.'],
+                        'actual_balance' => ['type' => 'INTEGER', 'description' => 'Saldo akhir terbaru dalam rupiah (opsional jika delta diisi).'],
+                        'delta' => ['type' => 'INTEGER', 'description' => 'Selisih perubahan saldo (+/- rupiah), misal +1050000 untuk tambah saldo tanpa laba (opsional jika actual_balance diisi).'],
                         'notes' => ['type' => 'STRING', 'description' => 'Alasan penyesuaian (opsional).'],
                     ],
-                    'required' => ['wallet_name', 'actual_balance'],
+                    'required' => ['wallet_name'],
                 ],
             ],
             [
@@ -1513,7 +1514,36 @@ class AiDatabaseToolsService
             return ['ok' => false, 'error' => 'Dompet tidak ditemukan.'];
         }
 
-        $actualBalance = max(0, (int) ($args['actual_balance'] ?? 0));
+        if (isset($args['delta']) && (int) $args['delta'] !== 0) {
+            $delta = (int) $args['delta'];
+            $tx = $this->ledger->recordTransaction($user, [
+                'scope' => $wallet->is_server_balance ? 'konter' : 'pribadi',
+                'type' => 'adjustment',
+                'wallet_id' => $wallet->id,
+                'title' => ($delta >= 0 ? 'Tambah Saldo: ' : 'Kurangi Saldo: ').$wallet->name,
+                'amount' => abs($delta),
+                'balance_delta' => $delta,
+                'source' => 'wa_ai',
+                'notes' => $args['notes'] ?? 'Perubahan saldo non-laba via AI',
+            ]);
+            $this->touchedTransactionIds[] = $tx->id;
+            $wallet->refresh();
+
+            return [
+                'ok' => true,
+                'wallet' => $wallet->name,
+                'new_balance' => (int) $wallet->balance,
+                'diff' => $delta,
+                'counted_as_income_or_expense' => false,
+                'adjustment_tx_id' => $tx->id,
+            ];
+        }
+
+        if (! isset($args['actual_balance'])) {
+            return ['ok' => false, 'error' => 'Isi actual_balance (saldo akhir) atau delta (nominal tambah/kurang).'];
+        }
+
+        $actualBalance = max(0, (int) $args['actual_balance']);
         $tx = $this->ledger->adjustWalletBalance($user, $wallet, $actualBalance, $args['notes'] ?? null, 'wa_ai');
         if ($tx) {
             $this->touchedTransactionIds[] = $tx->id;

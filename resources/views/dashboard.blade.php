@@ -115,6 +115,9 @@
                         </div>
                         <div class="text-[10.5px] text-muted mt-0.5 font-mono-num">
                             Biaya konter: Rp {{ number_format($summary['expense_period'], 0, ',', '.') }}
+                            @if (($summary['konter_income'] ?? 0) > 0)
+                                · Jasa non-modal: +Rp {{ number_format($summary['konter_income'], 0, ',', '.') }}
+                            @endif
                             @if (($summary['sale_pending_debt_profit'] ?? 0) > 0)
                                 · Laba di piutang: +Rp {{ number_format($summary['sale_pending_debt_profit'], 0, ',', '.') }}
                             @endif

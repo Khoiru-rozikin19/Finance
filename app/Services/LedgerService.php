@@ -29,6 +29,7 @@ class LedgerService
             $type = (string) $data['type'];
             $amount = (int) $data['amount'];
             $costAmount = $type === 'sale' ? (int) ($data['cost_amount'] ?? 0) : 0;
+            $balanceDelta = $type === 'adjustment' ? (int) ($data['balance_delta'] ?? $amount) : null;
 
             $tx = Transaction::create([
                 'user_id' => $user->id,
@@ -42,6 +43,7 @@ class LedgerService
                 'amount' => $amount,
                 'cost_amount' => $costAmount,
                 'debt_amount' => $debtAmount,
+                'balance_delta' => $balanceDelta,
                 'source' => (string) ($data['source'] ?? 'web'),
                 'raw_message' => $data['raw_message'] ?? null,
                 'notes' => $data['notes'] ?? null,

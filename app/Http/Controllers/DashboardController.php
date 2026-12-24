@@ -193,6 +193,7 @@ class DashboardController extends Controller
                 'income_period' => $incomePeriod,
                 'expense_period' => $expensePeriod,
                 'konter_net_profit' => $konterNetProfit,
+                'konter_income' => $konterIncome,
                 'sale_gross_profit' => $saleGrossProfit,
                 'sale_pending_debt_profit' => $salePendingDebtProfit,
                 'receivable_paid_period' => $receivablePaidPeriod,

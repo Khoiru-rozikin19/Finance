@@ -340,17 +340,22 @@ class WhatsappBotService
                 '*4. Titip Saldo/Uang* _(Hutang Kita, non-laba)_',
                 '• `nopa titip d1 200k` · `nopa titip 200k`',
                 '',
-                '*5. Pemasukan Tanpa Modal & Pengeluaran* _(default Cash)_',
-                '• Masuk: `masuk c 20k` · `masuk d2 15 hapus iklan` · `masuk 20k`',
+                '*5. Pemasukan Jasa & Pengeluaran* _(default Cash)_',
+                '• Jasa murni (masuk omzet & laba): `masuk c 20k` · `masuk d2 15 hapus iklan`',
                 '• Keluar: `beli jajan 5k` · `beli jajan 5k d1` · `bayar wifi 300k`',
                 '• Singkat: `jajan 5k` · `makan 15 d1` · `ngopi 10` · `parkir 2`',
                 '',
-                '*6. Pindah Saldo & Cek Cepat*',
+                '*6. Ubah Saldo Tanpa Laba* _(non-omzet & non-pengeluaran)_',
+                '• Tambah saldo: `tambah d2 1050k` · `tambah saldo c 500k` · `tambah 1050k d2`',
+                '• Kurang saldo: `kurang c 50k` · `kurangi d2 20k salah hitung`',
+                '• Cocokkan fisik: `opname c 7444k` · `set saldo d2 1137580`',
+                '',
+                '*7. Pindah Saldo & Cek Cepat*',
                 '• Pindah: `pindah 32k c ke d2` · `tf c b 6.8jt`',
                 '• Cek: `saldo` · `kasbon` · `rekap` · `rekap bulan ini` · `batal`',
                 '• Kontrol AI: `/ai` · `/mode keuangan` · `/mode chat` · `/reset`',
                 '',
-                '*7. Pengingat Pesanan* _(Non-keuangan, notif per jam)_',
+                '*8. Pengingat Pesanan* _(Non-keuangan, notif per jam)_',
                 '• Tambah: `pesanan, Mbak Maryam, paket akrab69 titip uang, 7wib`',
                 '• Selesai: `pesanan mbak maryam selesai` · Lihat: `pesanan`',
             ]);
@@ -862,6 +867,12 @@ class WhatsappBotService
         // STOP before falling through to regular expense/income!
         if ($this->ruleRejectionMessage !== null) {
             return null;
+        }
+
+        if ($fastAdj = $this->parseBalanceAdjustmentLine($text, $wallets, $defaultWallet)) {
+            if ($fastAdj['kind'] === 'transaction') {
+                return $fastAdj['payload'];
+            }
         }
 
         // 1. Check Transfer / Kulak Saldo Server
@@ -1595,7 +1606,7 @@ class WhatsappBotService
         } elseif ($tx->type === 'adjustment') {
             $delta = (int) ($tx->balance_delta ?? 0);
             $sign = $delta >= 0 ? '+' : '-';
-            $lines[] = "• Penyesuaian Saldo: {$sign}Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? '-').')';
+            $lines[] = "• Perubahan Saldo (Non-Laba): {$sign}Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? '-').')';
             if ($tx->wallet) {
                 $touchedWallets->put($tx->wallet->id, $tx->wallet);
             }
@@ -1701,11 +1712,18 @@ class WhatsappBotService
                     $previewLines[] = "{$num}. Titip Saldo *{$act['debtor_name']}*: +Rp ".number_format((int) $act['amount'], 0, ',', '.')." → {$act['wallet']->name} (Hutang Kita)";
                 } elseif ($act['kind'] === 'receivable_loan') {
                     $previewLines[] = "{$num}. Pinjaman Tanpa Laba *{$act['debtor_name']}*: Rp ".number_format((int) $act['amount'], 0, ',', '.')." dari {$act['wallet']->name} → Piutang";
+                } elseif ($act['kind'] === 'wallet_opname') {
+                    $previewLines[] = "{$num}. Opname Saldo *{$act['wallet']->name}* → Rp ".number_format((int) $act['actual_balance'], 0, ',', '.').' (Non-laba)';
                 } else {
                     $p = $act['payload'];
-                    $extra = ($p['type'] === 'sale')
-                        ? ' · Modal Rp '.number_format((int) $p['cost_amount'], 0, ',', '.').' · Laba +Rp '.number_format((int) $p['amount'] - (int) $p['cost_amount'], 0, ',', '.')
-                        : '';
+                    if ($p['type'] === 'sale') {
+                        $extra = ' · Modal Rp '.number_format((int) $p['cost_amount'], 0, ',', '.').' · Laba +Rp '.number_format((int) $p['amount'] - (int) $p['cost_amount'], 0, ',', '.');
+                    } elseif ($p['type'] === 'adjustment') {
+                        $sign = ((int) ($p['balance_delta'] ?? 0)) >= 0 ? '+' : '-';
+                        $extra = " ({$sign}Non-laba)";
+                    } else {
+                        $extra = '';
+                    }
                     $previewLines[] = "{$num}. *{$p['title']}* · Rp ".number_format((int) $p['amount'], 0, ',', '.').$extra;
                 }
             }
@@ -1720,9 +1738,10 @@ class WhatsappBotService
         $recordedTxs = [];
         $recordedPayments = [];
         $recordedDeposits = [];
+        $unchangedOpnames = [];
 
         try {
-            DB::transaction(function () use ($user, $actions, $text, &$recordedTxs, &$recordedPayments, &$recordedDeposits): void {
+            DB::transaction(function () use ($user, $actions, $text, &$recordedTxs, &$recordedPayments, &$recordedDeposits, &$unchangedOpnames): void {
                 foreach ($actions as $act) {
                     if ($act['kind'] === 'debt_payment') {
                         $res = $this->debts->recordPaymentByName(
@@ -1762,6 +1781,20 @@ class WhatsappBotService
                             'wallet' => $act['wallet']->fresh(),
                             'kind' => 'receivable',
                         ];
+                    } elseif ($act['kind'] === 'wallet_opname') {
+                        $tx = $this->ledger->adjustWalletBalance(
+                            $user,
+                            $act['wallet'],
+                            (int) $act['actual_balance'],
+                            $act['notes'] ?? 'Opname saldo via WA Fast-Path',
+                            'wa_rule'
+                        );
+                        if ($tx) {
+                            $tx->update(['raw_message' => count($actions) === 1 ? $text : $act['raw_line']]);
+                            $recordedTxs[] = $tx->fresh(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt']) ?? $tx;
+                        } else {
+                            $unchangedOpnames[] = $act['wallet']->fresh();
+                        }
                     } else {
                         $payload = $act['payload'];
                         $payload['source'] = 'wa_rule';
@@ -1775,7 +1808,7 @@ class WhatsappBotService
         }
 
         $lastTx = $recordedTxs !== [] ? $recordedTxs[count($recordedTxs) - 1] : null;
-        $reply = $this->formatFastPathReply($user, $recordedTxs, $recordedPayments, $recordedDeposits);
+        $reply = $this->formatFastPathReply($user, $recordedTxs, $recordedPayments, $recordedDeposits, $unchangedOpnames);
 
         $log = WaLog::create([
             'user_id' => $user->id,
@@ -2258,6 +2291,93 @@ class WhatsappBotService
             }
         }
 
+        // 9. Perubahan saldo tanpa laba ("tambah d2 1050k", "tambah saldo c 500k", "tambah 1050k d2", "kurang c 50k", "opname c 7444k")
+        return $this->parseBalanceAdjustmentLine($line, $wallets, $cashWallet);
+    }
+
+    /**
+     * @param  Collection<int, Wallet>  $wallets
+     * @return array<string, mixed>|null
+     */
+    private function parseBalanceAdjustmentLine(string $line, Collection $wallets, ?Wallet $cashWallet): ?array
+    {
+        if (preg_match('/\b(hutang|utang|kasbon|piutang|pinjam)\b/iu', $line)) {
+            return null;
+        }
+
+        $line = trim($line);
+        $adjustMatch = null;
+        if (preg_match('/^(tambah|kurangi?)(?:\s+saldo)?\s+([a-z0-9._\/-]+)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(.+))?$/iu', $line, $m)) {
+            $w = $this->findFastWallet($m[2], $wallets);
+            if ($w) {
+                $adjustMatch = [
+                    'is_add' => mb_strtolower($m[1]) === 'tambah',
+                    'wallet' => $w,
+                    'amount_token' => $m[3],
+                    'note' => trim((string) ($m[4] ?? '')),
+                ];
+            }
+        }
+
+        if ($adjustMatch === null && preg_match('/^(tambah|kurangi?)(?:\s+saldo)?\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:ke|dari|di|masuk(?:\s+ke)?)\s+)?([a-z0-9._\/-]+)(?:\s+(.+))?)?$/iu', $line, $m)) {
+            $w = ! empty($m[3]) ? $this->findFastWallet($m[3], $wallets) : $cashWallet;
+            if ($w) {
+                $adjustMatch = [
+                    'is_add' => mb_strtolower($m[1]) === 'tambah',
+                    'wallet' => $w,
+                    'amount_token' => $m[2],
+                    'note' => trim((string) ($m[4] ?? '')),
+                ];
+            }
+        }
+
+        if ($adjustMatch !== null) {
+            $amount = $this->parseShortThousandAmount($adjustMatch['amount_token']);
+            if ($amount !== null && $amount > 0) {
+                $w = $adjustMatch['wallet'];
+                $isAdd = $adjustMatch['is_add'];
+                $delta = $isAdd ? $amount : -$amount;
+                $titlePrefix = $isAdd ? 'Tambah Saldo' : 'Kurangi Saldo';
+                $title = $adjustMatch['note'] !== ''
+                    ? $titlePrefix.' ('.$w->name.'): '.ucfirst($adjustMatch['note'])
+                    : "{$titlePrefix}: {$w->name}";
+
+                return [
+                    'kind' => 'transaction',
+                    'raw_line' => $line,
+                    'payload' => [
+                        'scope' => $w->is_server_balance ? 'konter' : 'pribadi',
+                        'type' => 'adjustment',
+                        'title' => $title,
+                        'amount' => $amount,
+                        'balance_delta' => $delta,
+                        'cost_amount' => 0,
+                        'wallet_id' => $w->id,
+                        'target_wallet_id' => null,
+                        'category_id' => null,
+                        'notes' => $adjustMatch['note'] !== ''
+                            ? $adjustMatch['note']
+                            : 'Perubahan saldo tanpa laba via Bot WA',
+                    ],
+                ];
+            }
+        }
+
+        if (preg_match('/^(?:opname|set)(?:\s+saldo)?\s+([a-z0-9._\/-]+)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(.+))?$/iu', $line, $m)) {
+            $w = $this->findFastWallet($m[1], $wallets);
+            $rawTok = trim($m[2]);
+            $actual = $rawTok === '0' ? 0 : $this->parseFastAmount($rawTok, allowBareHundreds: false);
+            if ($w !== null && $actual !== null && $actual >= 0) {
+                return [
+                    'kind' => 'wallet_opname',
+                    'raw_line' => $line,
+                    'wallet' => $w,
+                    'actual_balance' => $actual,
+                    'notes' => trim((string) ($m[3] ?? '')) ?: null,
+                ];
+            }
+        }
+
         return null;
     }
 
@@ -2405,14 +2525,15 @@ class WhatsappBotService
      * @param  list<Transaction>  $txs
      * @param  list<array<string, mixed>>  $payments
      * @param  list<array{debt: Debt, wallet: ?Wallet}>  $deposits
+     * @param  list<Wallet>  $unchangedOpnames
      */
-    private function formatFastPathReply(User $user, array $txs, array $payments, array $deposits = []): string
+    private function formatFastPathReply(User $user, array $txs, array $payments, array $deposits = [], array $unchangedOpnames = []): string
     {
-        if (count($txs) === 1 && $payments === [] && $deposits === []) {
+        if (count($txs) === 1 && $payments === [] && $deposits === [] && $unchangedOpnames === []) {
             return str_replace('✅ *Transaksi Tercatat*', '⚡ *Tercatat Instan*', $this->formatSuccessReply($txs[0]));
         }
 
-        $totalOps = count($txs) + count($payments) + count($deposits);
+        $totalOps = count($txs) + count($payments) + count($deposits) + count($unchangedOpnames);
         $lines = [
             $totalOps === 1 ? '⚡ *Tercatat Instan*' : "⚡ *Tercatat Instan ({$totalOps} Mutasi)*",
         ];
@@ -2434,6 +2555,10 @@ class WhatsappBotService
                 $lines[] = "{$n}. *{$tx->title}*: -Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? 'Cash').')';
             } elseif ($tx->type === 'income') {
                 $lines[] = "{$n}. *{$tx->title}*: +Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? 'Cash').')';
+            } elseif ($tx->type === 'adjustment') {
+                $delta = (int) ($tx->balance_delta ?? 0);
+                $sign = $delta >= 0 ? '+' : '-';
+                $lines[] = "{$n}. *{$tx->title}*: {$sign}Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? 'Cash').', Non-laba)';
             }
             if ($tx->wallet_id) {
                 $touchedWalletIds->push($tx->wallet_id);
@@ -2467,6 +2592,11 @@ class WhatsappBotService
             if ($w) {
                 $touchedWalletIds->push($w->id);
             }
+        }
+
+        foreach ($unchangedOpnames as $uw) {
+            $lines[] = '• Opname *'.$uw->name.'*: saldo sudah pas Rp '.number_format((int) $uw->balance, 0, ',', '.').' (tidak berubah)';
+            $touchedWalletIds->push($uw->id);
         }
 
         $wallets = $user->wallets()
