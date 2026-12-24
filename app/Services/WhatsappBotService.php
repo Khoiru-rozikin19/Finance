@@ -1541,7 +1541,7 @@ class WhatsappBotService
             return false;
         }
 
-        if (mb_strtolower($wallet->name) === $needle) {
+        if (mb_strtolower($wallet->name) === $needle || ($needle === 'c' && $wallet->type === 'cash')) {
             return true;
         }
 
@@ -1615,6 +1615,8 @@ class WhatsappBotService
                     $previewLines[] = "{$num}. Pelunasan *{$act['debtor_name']}* ({$amtLabel}) → {$act['wallet_name']}";
                 } elseif ($act['kind'] === 'payable_deposit') {
                     $previewLines[] = "{$num}. Titip Saldo *{$act['debtor_name']}*: +Rp ".number_format((int) $act['amount'], 0, ',', '.')." → {$act['wallet']->name} (Hutang Kita)";
+                } elseif ($act['kind'] === 'receivable_loan') {
+                    $previewLines[] = "{$num}. Pinjaman Tanpa Laba *{$act['debtor_name']}*: Rp ".number_format((int) $act['amount'], 0, ',', '.')." dari {$act['wallet']->name} → Piutang";
                 } else {
                     $p = $act['payload'];
                     $extra = ($p['type'] === 'sale')
@@ -1660,6 +1662,21 @@ class WhatsappBotService
                         $recordedDeposits[] = [
                             'debt' => $debt,
                             'wallet' => $act['wallet']->fresh(),
+                            'kind' => 'payable',
+                        ];
+                    } elseif ($act['kind'] === 'receivable_loan') {
+                        $debt = $this->debts->createStandaloneDebt($user, [
+                            'type' => 'receivable',
+                            'debtor_name' => $act['debtor_name'],
+                            'total_amount' => (int) $act['amount'],
+                            'wallet_id' => $act['wallet']->id,
+                            'affect_wallet' => true,
+                            'notes' => "Pinjam uang/saldo dari {$act['wallet']->name} (tanpa laba)",
+                        ]);
+                        $recordedDeposits[] = [
+                            'debt' => $debt,
+                            'wallet' => $act['wallet']->fresh(),
+                            'kind' => 'receivable',
                         ];
                     } else {
                         $payload = $act['payload'];
@@ -1837,6 +1854,25 @@ class WhatsappBotService
                     'category_id' => $saleCat?->id,
                 ],
             ];
+        }
+
+        // 4c. Pinjam uang/saldo tanpa laba: "kasbon rina c 20k", "kasbon rina d1 50", "kb toso c 105k"
+        if (preg_match('/^(?:kasbon|kb)\s+([a-z][a-z\s.]{1,40}?)\s+([a-z0-9._\/-]+)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)$/iu', $line, $m)) {
+            $sourceWallet = $this->findFastWallet($m[2], $wallets);
+            if ($sourceWallet && $this->findExactProduct($user, $m[2]) === null) {
+                $amount = $this->parseShortThousandAmount($m[3]);
+                if ($amount === null || $amount <= 0) {
+                    return null;
+                }
+
+                return [
+                    'kind' => 'receivable_loan',
+                    'raw_line' => $line,
+                    'debtor_name' => DebtService::formatDisplayName($m[1]),
+                    'amount' => $amount,
+                    'wallet' => $sourceWallet,
+                ];
+            }
         }
 
         // 4a. Kasbon produk bebas dari dompet: "kasbon rijal ok 23150, 25k", "kasbon rijal ok 23150, 25k dp 10k d2"
@@ -2279,7 +2315,11 @@ class WhatsappBotService
         foreach ($deposits as $dep) {
             $debt = $dep['debt'];
             $w = $dep['wallet'];
-            $lines[] = '• Titipan *'.$debt->debtor_name.'* (Hutang Kita): +Rp '.number_format((int) $debt->total_amount, 0, ',', '.').' → '.($w?->name ?? '-').' (Non-laba)';
+            if (($dep['kind'] ?? 'payable') === 'receivable') {
+                $lines[] = '• Pinjaman *'.$debt->debtor_name.'* (Tanpa Laba): Rp '.number_format((int) $debt->total_amount, 0, ',', '.').' keluar dari '.($w?->name ?? '-').' → Masuk Piutang';
+            } else {
+                $lines[] = '• Titipan *'.$debt->debtor_name.'* (Hutang Kita): +Rp '.number_format((int) $debt->total_amount, 0, ',', '.').' → '.($w?->name ?? '-').' (Non-laba)';
+            }
             if ($w) {
                 $touchedWalletIds->push($w->id);
             }

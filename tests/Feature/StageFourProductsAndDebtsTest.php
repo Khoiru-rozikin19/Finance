@@ -1220,6 +1220,32 @@ TXT;
         $this->assertSame('processed', $rCicilD2['status']);
         $this->assertSame($dana2BeforeCicil + 5000, $dana2->fresh()->balance);
 
+        // Pure loan without profit ("kasbon rina c 20k" & "kasbon edo d2 50") -> deducts wallet, records receivable, 0 sale profit
+        $cashBeforeLoan = $cash->fresh()->balance;
+        $dana2BeforeLoan = $dana2->fresh()->balance;
+        $saleCountBefore = Transaction::where('user_id', $user->id)->where('type', 'sale')->count();
+
+        $rLoanCash = $bot->handleIncomingMessage($user, '628111111111', 'kasbon rina c 20k');
+        $this->assertSame('processed', $rLoanCash['status']);
+        $this->assertSame($cashBeforeLoan - 20000, $cash->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'type' => 'receivable',
+            'debtor_name' => 'Rina',
+            'remaining_amount' => 20000,
+            'wallet_id' => $cash->id,
+        ]);
+
+        $rLoanD2 = $bot->handleIncomingMessage($user, '628111111111', 'kasbon edo d2 50');
+        $this->assertSame('processed', $rLoanD2['status']);
+        $this->assertSame($dana2BeforeLoan - 50000, $dana2->fresh()->balance);
+        $this->assertSame($saleCountBefore, Transaction::where('user_id', $user->id)->where('type', 'sale')->count());
+
+        // Rina repays via "rina lunas" -> Cash returns to cashBeforeLoan
+        $rRinaLunas = $bot->handleIncomingMessage($user, '628111111111', 'rina lunas');
+        $this->assertSame('processed', $rRinaLunas['status']);
+        $this->assertSame($cashBeforeLoan, $cash->fresh()->balance);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 
