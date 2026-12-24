@@ -1169,6 +1169,16 @@ TXT;
             'wallet_id' => $cash->id,
         ]);
 
+        // Typing "kasbon" neatly lists all open receivables and payables without AI calls
+        $kasbonList = $bot->handleIncomingMessage($user, '628111111111', 'kasbon');
+        $this->assertSame('command', $kasbonList['status']);
+        $this->assertStringContainsString('Piutang Pelanggan', $kasbonList['reply']);
+        $this->assertStringContainsString('Hutang Kita', $kasbonList['reply']);
+        $this->assertStringContainsString('Siti', $kasbonList['reply']);
+        $this->assertStringContainsString('Nopa', $kasbonList['reply']);
+        $this->assertStringContainsString('Total Piutang:', $kasbonList['reply']);
+        $this->assertStringContainsString('Total Hutang Kita:', $kasbonList['reply']);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 

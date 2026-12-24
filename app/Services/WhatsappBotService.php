@@ -517,10 +517,11 @@ class WhatsappBotService
             return implode("\n", $lines);
         }
 
-        if (in_array($lower, ['cek hutang', 'daftar hutang', 'hutang', 'piutang', 'cek piutang'], true)) {
+        if (in_array($lower, ['cek hutang', 'daftar hutang', 'hutang', 'piutang', 'cek piutang', 'kasbon', 'cek kasbon', 'daftar kasbon'], true)) {
             $openDebts = $user->debts()
                 ->whereIn('status', ['unpaid', 'partial'])
                 ->where('remaining_amount', '>', 0)
+                ->orderByDesc('remaining_amount')
                 ->orderBy('created_at')
                 ->get();
 
@@ -534,27 +535,38 @@ class WhatsappBotService
 
             if ($receivables->isNotEmpty()) {
                 $lines[] = '';
-                $lines[] = '*Piutang Pelanggan (Belum Dibayar):*';
+                $lines[] = '*A. Piutang Pelanggan (Belum Dibayar):*';
+                $no = 1;
                 foreach ($receivables->groupBy('normalized_name') as $group) {
                     $name = $group->first()->debtor_name;
                     $sum = (int) $group->sum('remaining_amount');
-                    $lines[] = "• *{$name}*: Rp ".number_format($sum, 0, ',', '.')." ({$group->count()} catatan)";
+                    $cnt = $group->count();
+                    $noteTag = $cnt > 1 ? " ({$cnt} catatan)" : '';
+                    $lines[] = "{$no}. *{$name}*: Rp ".number_format($sum, 0, ',', '.').$noteTag;
+                    $no++;
                 }
+                $lines[] = '--------------------';
                 $lines[] = 'Total Piutang: *Rp '.number_format((int) $receivables->sum('remaining_amount'), 0, ',', '.').'*';
             }
 
             if ($payables->isNotEmpty()) {
                 $lines[] = '';
-                $lines[] = '*Hutang Kita:*';
+                $lines[] = '*B. Hutang Kita / Titipan Orang:*';
+                $no = 1;
                 foreach ($payables->groupBy('normalized_name') as $group) {
                     $name = $group->first()->debtor_name;
                     $sum = (int) $group->sum('remaining_amount');
-                    $lines[] = "• *{$name}*: Rp ".number_format($sum, 0, ',', '.');
+                    $cnt = $group->count();
+                    $noteTag = $cnt > 1 ? " ({$cnt} catatan)" : '';
+                    $lines[] = "{$no}. *{$name}*: Rp ".number_format($sum, 0, ',', '.').$noteTag;
+                    $no++;
                 }
+                $lines[] = '--------------------';
+                $lines[] = 'Total Hutang Kita: *Rp '.number_format((int) $payables->sum('remaining_amount'), 0, ',', '.').'*';
             }
 
             $lines[] = '';
-            $lines[] = '_Catat pelunasan:_ `dimas bayar hutang 28rb ke bca`';
+            $lines[] = '_Pelunasan cepat:_ `nama lunas c` atau `nama bayar 20rb cash`';
 
             return implode("\n", $lines);
         }
