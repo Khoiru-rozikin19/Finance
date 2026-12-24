@@ -2114,6 +2114,66 @@ class WhatsappBotService
             }
         }
 
+        // 8. Pemasukan tanpa modal ("masuk c 20k", "masuk d1 50", "masuk c 20 hapus iklan", "masuk 20k", "masuk hapus iklan 20k d1")
+        $incomeMatch = null;
+        if (preg_match('/^masuk\s+([a-z0-9._\/-]+)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(.+))?$/iu', $line, $m)) {
+            $w = $this->findFastWallet($m[1], $wallets);
+            if ($w) {
+                $incomeMatch = [
+                    'wallet' => $w,
+                    'amount_token' => $m[2],
+                    'title' => ! empty($m[3]) ? ucfirst(trim($m[3])) : 'Pemasukan Jasa / Tanpa Modal',
+                ];
+            }
+        }
+
+        if ($incomeMatch === null && preg_match('/^masuk\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:ke|di|masuk(?:\s+ke)?)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $w = ! empty($m[2]) ? $this->findFastWallet($m[2], $wallets) : $cashWallet;
+            if ($w) {
+                $incomeMatch = [
+                    'wallet' => $w,
+                    'amount_token' => $m[1],
+                    'title' => 'Pemasukan Jasa / Tanpa Modal',
+                ];
+            }
+        }
+
+        if ($incomeMatch === null && preg_match('/^masuk\s+(.+?)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:ke|di|masuk(?:\s+ke)?)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $desc = trim($m[1]);
+            $hasBlockedIncome = (bool) preg_match('/\b(hutang|utang|kasbon|titip|pinjam|transfer|pindah|saldo)\b/iu', $desc);
+            $w = ! empty($m[3]) ? $this->findFastWallet($m[3], $wallets) : $cashWallet;
+            if (! $hasBlockedIncome && $desc !== '' && $w !== null) {
+                $incomeMatch = [
+                    'wallet' => $w,
+                    'amount_token' => $m[2],
+                    'title' => ucfirst($desc),
+                ];
+            }
+        }
+
+        if ($incomeMatch !== null) {
+            $amount = $this->parseShortThousandAmount($incomeMatch['amount_token']);
+            if ($amount !== null && $amount > 0) {
+                $incomeCat = $categories->where('scope', 'konter')->firstWhere('type', 'income')
+                    ?? $categories->firstWhere('type', 'income');
+
+                return [
+                    'kind' => 'transaction',
+                    'raw_line' => $line,
+                    'payload' => [
+                        'scope' => $incomeCat?->scope ?? 'konter',
+                        'type' => 'income',
+                        'title' => $incomeMatch['title'],
+                        'amount' => $amount,
+                        'cost_amount' => 0,
+                        'wallet_id' => $incomeMatch['wallet']->id,
+                        'target_wallet_id' => null,
+                        'category_id' => $incomeCat?->id,
+                    ],
+                ];
+            }
+        }
+
         return null;
     }
 

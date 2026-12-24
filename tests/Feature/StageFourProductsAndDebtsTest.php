@@ -1246,6 +1246,25 @@ TXT;
         $this->assertSame('processed', $rRinaLunas['status']);
         $this->assertSame($cashBeforeLoan, $cash->fresh()->balance);
 
+        // No-cost income ("masuk c 20k", "masuk d2 15 hapus iklan", "masuk 10k") -> increases wallet & net profit without cost
+        $cashBeforeMasuk = $cash->fresh()->balance;
+        $dana2BeforeMasuk = $dana2->fresh()->balance;
+
+        $rMasukC = $bot->handleIncomingMessage($user, '628111111111', 'masuk c 20k');
+        $this->assertSame('processed', $rMasukC['status']);
+        $this->assertSame($cashBeforeMasuk + 20000, $cash->fresh()->balance);
+        $this->assertSame('income', $rMasukC['transaction']->type);
+        $this->assertSame('konter', $rMasukC['transaction']->scope);
+
+        $rMasukD2Note = $bot->handleIncomingMessage($user, '628111111111', 'masuk d2 15 hapus iklan');
+        $this->assertSame('processed', $rMasukD2Note['status']);
+        $this->assertSame($dana2BeforeMasuk + 15000, $dana2->fresh()->balance);
+        $this->assertSame('Hapus iklan', $rMasukD2Note['transaction']->title);
+
+        $rMasukDefaultCash = $bot->handleIncomingMessage($user, '628111111111', 'masuk 10');
+        $this->assertSame('processed', $rMasukDefaultCash['status']);
+        $this->assertSame($cashBeforeMasuk + 20000 + 10000, $cash->fresh()->balance);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 
