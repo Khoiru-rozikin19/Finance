@@ -1066,17 +1066,17 @@ TXT;
         $this->assertSame($cashBefore + 18000, $cash->fresh()->balance);
         $this->assertSame($serverBefore - 10550, $server->fresh()->balance);
 
-        // 1b. Multi-line TF shorthand ("tf brimo 900 910\njs d2 150k 155k") -> 0 AI calls, defaults to Cash!
-        $r2 = $bot->handleIncomingMessage($user, '628111111111', "tf brimo 900 910\njs d2 150k 155k");
+        // 1b. Multi-line TF shorthand ("tf brimo 900 910\njs d2 150k 155k\njual d2 15k, 18k") -> 0 AI calls, defaults to Cash!
+        $r2 = $bot->handleIncomingMessage($user, '628111111111', "tf brimo 900 910\njs d2 150k 155k\njual d2 15k, 18k");
         $this->assertSame('processed', $r2['status']);
         $this->assertSame(5000000 - 900000, $brimo->fresh()->balance);
-        $this->assertSame(1000000 - 150000, $dana2->fresh()->balance);
-        $this->assertSame($cashBefore + 18000 + 910000 + 155000, $cash->fresh()->balance);
+        $this->assertSame(1000000 - 150000 - 15000, $dana2->fresh()->balance);
+        $this->assertSame($cashBefore + 18000 + 910000 + 155000 + 18000, $cash->fresh()->balance);
 
         // 1c. Pindah saldo + kasbon + lunas fast-path
         $r3 = $bot->handleIncomingMessage($user, '628111111111', 'pindah 32k cash ke d2');
         $this->assertSame('processed', $r3['status']);
-        $this->assertSame(1000000 - 150000 + 32000, $dana2->fresh()->balance);
+        $this->assertSame(1000000 - 150000 - 15000 + 32000, $dana2->fresh()->balance);
 
         $r4 = $bot->handleIncomingMessage($user, '628111111111', 'kasbon rijal cfc 15k');
         $this->assertSame('processed', $r4['status']);

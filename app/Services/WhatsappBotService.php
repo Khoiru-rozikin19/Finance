@@ -1686,10 +1686,10 @@ class WhatsappBotService
         $saleCat = $categories->firstWhere('type', 'sale');
         $transferCat = $categories->firstWhere('type', 'transfer');
 
-        // 1. TF / Jasa TF / Jual Saldo: "tf brimo 900k 910k", "tf brimo 900 910", "js dana2 150k 155k cash"
-        if (preg_match('/^(?:tf|jasa\s*tf|js|jual\s*saldo)\s+(?:modal\s+)?([a-z0-9._\/-]+)\s+([0-9.,]+(?:k|rb|ribu|jt|juta)?)\s+(?:jual\s+)?([0-9.,]+(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+        // 1. TF / Jasa TF / Jual Saldo: "tf brimo 900k 910k", "jual d1 15k, 18k", "js dana2 150k 155k cash"
+        if (preg_match('/^(?:tf|jasa\s*tf|js|jual(?:\s+saldo)?)\s+(?:modal\s+)?([a-z0-9._\/-]+)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s*,\s*|\s+)(?:jual\s+)?([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
             $sourceWallet = $this->findFastWallet($m[1], $wallets);
-            if (! $sourceWallet) {
+            if (! $sourceWallet || $this->findExactProduct($user, $m[1]) !== null) {
                 return null;
             }
 
