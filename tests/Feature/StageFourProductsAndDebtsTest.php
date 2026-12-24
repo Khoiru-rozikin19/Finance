@@ -170,6 +170,7 @@ TXT;
     public function test_product_code_sale_with_auto_created_debtor_dimas_and_separate_dashboard_balance(): void
     {
         ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+        $server->update(['aliases' => array_values(array_unique(array_merge($server->aliases ?? [], ['ok'])))]);
 
         Product::create([
             'user_id' => $user->id,
@@ -578,6 +579,7 @@ TXT;
     public function test_bulk_delete_products_by_category_and_all_while_preserving_transactions(): void
     {
         ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+        $server->update(['aliases' => array_values(array_unique(array_merge($server->aliases ?? [], ['ok'])))]);
 
         $pAxis = Product::create([
             'user_id' => $user->id,
@@ -911,6 +913,7 @@ TXT;
     public function test_realized_vs_pending_debt_profit_and_update_debt_without_wallet_mutation(): void
     {
         ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+        $server->update(['aliases' => array_values(array_unique(array_merge($server->aliases ?? [], ['ok'])))]);
         $tools = app(AiDatabaseToolsService::class);
         $baselineSummary = $tools->execute($user, 'get_financial_summary', [], allowWrites: false);
         $baseRealized = $baselineSummary['konter']['laba_kotor_penjualan_lunas'];
@@ -1001,6 +1004,7 @@ TXT;
     public function test_fast_path_shortcuts_and_ai_unbacked_confirmation_guardrail(): void
     {
         ['user' => $user, 'cash' => $cash, 'server' => $server] = $this->seedDemo();
+        $server->update(['aliases' => array_values(array_unique(array_merge($server->aliases ?? [], ['ok'])))]);
 
         $brimo = Wallet::create([
             'user_id' => $user->id,
@@ -1090,7 +1094,45 @@ TXT;
         $this->assertSame('processed', $r5['status']);
         $this->assertSame(5000000 - 900000 + 15000, $brimo->fresh()->balance);
 
-        // Confirm zero AI HTTP requests were made during the 5 fast-path calls
+        // 1d. Unlisted OK wallet sale & kasbon (full and partial DP) -> 0 AI calls!
+        $server->refresh();
+        $okBefore = $server->balance;
+        $dana2Before = $dana2->fresh()->balance;
+        $cashBeforeOk = $cash->fresh()->balance;
+
+        $rOkCash = $bot->handleIncomingMessage($user, '628111111111', 'jual ok 23150, 25k');
+        $this->assertSame('processed', $rOkCash['status']);
+        $this->assertSame($okBefore - 23150, $server->fresh()->balance);
+        $this->assertSame($cashBeforeOk + 25000, $cash->fresh()->balance);
+
+        $rKbOk = $bot->handleIncomingMessage($user, '628111111111', 'kasbon siti ok 23150, 25k');
+        $this->assertSame('processed', $rKbOk['status']);
+        $this->assertSame($okBefore - 23150 - 23150, $server->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Siti',
+            'remaining_amount' => 25000,
+        ]);
+
+        $rKbDp = $bot->handleIncomingMessage($user, '628111111111', 'kasbon andra ok 23150, 25k dp 10k d2');
+        $this->assertSame('processed', $rKbDp['status']);
+        $this->assertSame($dana2Before + 10000, $dana2->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Andra',
+            'remaining_amount' => 15000,
+        ]);
+
+        $rKbProdDp = $bot->handleIncomingMessage($user, '628111111111', 'kasbon dewi cfc dp 10k d2');
+        $this->assertSame('processed', $rKbProdDp['status']);
+        $this->assertSame($dana2Before + 10000 + 10000, $dana2->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Dewi',
+            'remaining_amount' => 8000,
+        ]);
+
+        // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 
         // 2. Guardrail test: if AI tries to reply "udah beres dicatat" WITHOUT executing any write tool,

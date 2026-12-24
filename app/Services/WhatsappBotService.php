@@ -1710,7 +1710,9 @@ class WhatsappBotService
                 'payload' => [
                     'scope' => 'konter',
                     'type' => 'sale',
-                    'title' => "Jasa TF / Saldo ({$sourceWallet->name})",
+                    'title' => $sourceWallet->is_server_balance
+                        ? "Penjualan ({$sourceWallet->name})"
+                        : "Jasa TF / Saldo ({$sourceWallet->name})",
                     'amount' => $sell,
                     'cost_amount' => $modal,
                     'wallet_id' => $destWallet->id,
@@ -1809,8 +1811,56 @@ class WhatsappBotService
             ];
         }
 
-        // 4. Kasbon produk terdaftar: "kasbon rijal cfc", "kasbon rijal cfc 15k"
-        if (preg_match('/^(?:kasbon|kb)\s+([a-z][a-z\s.]{1,40}?)\s+([a-z0-9._-]+)(?:\s+(?:harga\s+)?([0-9.,]+(?:k|rb|ribu|jt|juta)?))?$/iu', $line, $m)) {
+        // 4a. Kasbon produk bebas dari dompet: "kasbon rijal ok 23150, 25k", "kasbon rijal ok 23150, 25k dp 10k d2"
+        if (preg_match('/^(?:kasbon|kb)\s+([a-z][a-z\s.]{1,40}?)\s+([a-z0-9._\/-]+)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s*,\s*|\s+)(?:jual\s+)?([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:dp|bayar)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?)?$/iu', $line, $m)) {
+            $sourceWallet = $this->findFastWallet($m[2], $wallets);
+            if ($sourceWallet && $this->findExactProduct($user, $m[2]) === null) {
+                $pair = $this->parseSmartKonterPair($m[3], $m[4]);
+                if ($pair === null) {
+                    return null;
+                }
+                [$modal, $sellPrice] = $pair;
+
+                $dpAmount = 0;
+                $dpWalletId = null;
+                if (! empty($m[5])) {
+                    $dpParsed = $this->parseFastAmount($m[5], allowBareHundreds: false);
+                    if ($dpParsed === null || $dpParsed <= 0 || $dpParsed >= $sellPrice) {
+                        return null;
+                    }
+                    $dpWallet = ! empty($m[6]) ? $this->findFastWallet($m[6], $wallets) : $cashWallet;
+                    if (! $dpWallet || $dpWallet->id === $sourceWallet->id) {
+                        return null;
+                    }
+                    $dpAmount = $dpParsed;
+                    $dpWalletId = $dpWallet->id;
+                }
+
+                $debtAmount = $sellPrice - $dpAmount;
+                $debtorName = DebtService::formatDisplayName($m[1]);
+                $label = $sourceWallet->is_server_balance ? "Penjualan {$sourceWallet->name}" : "Saldo {$sourceWallet->name}";
+
+                return [
+                    'kind' => 'transaction',
+                    'raw_line' => $line,
+                    'payload' => [
+                        'scope' => 'konter',
+                        'type' => 'sale',
+                        'title' => "{$label} (Hutang {$debtorName})",
+                        'amount' => $sellPrice,
+                        'cost_amount' => $modal,
+                        'debt_amount' => $debtAmount,
+                        'debtor_name' => $debtorName,
+                        'wallet_id' => $dpWalletId,
+                        'target_wallet_id' => $sourceWallet->id,
+                        'category_id' => $saleCat?->id,
+                    ],
+                ];
+            }
+        }
+
+        // 4b. Kasbon produk terdaftar (+ opsional harga & DP): "kasbon rijal cfc", "kasbon rijal cfc 15k", "kasbon rijal cfc dp 10k d2"
+        if (preg_match('/^(?:kasbon|kb)\s+([a-z][a-z\s.]{1,40}?)\s+([a-z0-9._-]+)(?:\s+(?:harga\s+)?([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?))?(?:\s+(?:dp|bayar)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?)?$/iu', $line, $m)) {
             $product = $this->findExactProduct($user, $m[2]);
             if (! $product || ! $serverWallet) {
                 return null;
@@ -1824,6 +1874,22 @@ class WhatsappBotService
                 return null;
             }
 
+            $dpAmount = 0;
+            $dpWalletId = null;
+            if (! empty($m[4])) {
+                $dpParsed = $this->parseFastAmount($m[4], allowBareHundreds: false);
+                if ($dpParsed === null || $dpParsed <= 0 || $dpParsed >= $sellPrice) {
+                    return null;
+                }
+                $dpWallet = ! empty($m[5]) ? $this->findFastWallet($m[5], $wallets) : $cashWallet;
+                if (! $dpWallet) {
+                    return null;
+                }
+                $dpAmount = $dpParsed;
+                $dpWalletId = $dpWallet->id;
+            }
+
+            $debtAmount = $sellPrice - $dpAmount;
             $debtorName = DebtService::formatDisplayName($m[1]);
             $code = $product->activeCode();
 
@@ -1837,9 +1903,9 @@ class WhatsappBotService
                     'title' => "{$code} · {$product->name} (Hutang {$debtorName})",
                     'amount' => $sellPrice,
                     'cost_amount' => (int) $product->cost_price,
-                    'debt_amount' => $sellPrice,
+                    'debt_amount' => $debtAmount,
                     'debtor_name' => $debtorName,
-                    'wallet_id' => null,
+                    'wallet_id' => $dpWalletId,
                     'target_wallet_id' => $serverWallet->id,
                     'category_id' => $saleCat?->id,
                 ],
