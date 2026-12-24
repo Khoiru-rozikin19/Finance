@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\AiProfile;
 use App\Models\Category;
 use App\Models\Debt;
+use App\Models\OrderReminder;
 use App\Models\Product;
 use App\Models\Transaction;
 use App\Models\User;
@@ -25,6 +26,7 @@ class WhatsappBotService
         private readonly AiParserService $aiParser,
         private readonly DebtService $debts,
         private readonly ProductImportService $products,
+        private readonly OrderReminderService $orderReminders,
     ) {}
 
     /**
@@ -58,6 +60,16 @@ class WhatsappBotService
                 return [
                     'status' => 'command',
                     'reply' => $modeReply,
+                    'transaction' => null,
+                ];
+            }
+
+            // 0a. Pure order reminder commands ("pesanan, ...", "pesanan <nama> selesai", "pesanan")
+            $orderReply = $this->tryHandleOrderReminderCommand($user, $senderNumber, $text, $dryRun);
+            if ($orderReply !== null) {
+                return [
+                    'status' => 'command',
+                    'reply' => $orderReply,
                     'transaction' => null,
                 ];
             }
@@ -337,6 +349,10 @@ class WhatsappBotService
                 '• Pindah: `pindah 32k c ke d2` · `tf c b 6.8jt`',
                 '• Cek: `saldo` · `kasbon` · `rekap` · `rekap bulan ini` · `batal`',
                 '• Kontrol AI: `/ai` · `/mode keuangan` · `/mode chat` · `/reset`',
+                '',
+                '*7. Pengingat Pesanan* _(Non-keuangan, notif per jam)_',
+                '• Tambah: `pesanan, Mbak Maryam, paket akrab69 titip uang, 7wib`',
+                '• Selesai: `pesanan mbak maryam selesai` · Lihat: `pesanan`',
             ]);
 
             return implode("\n", $lines);
@@ -2499,5 +2515,128 @@ class WhatsappBotService
         }
 
         return implode("\n", $lines);
+    }
+
+    private function tryHandleOrderReminderCommand(User $user, string $senderNumber, string $text, bool $dryRun): ?string
+    {
+        $trimmed = trim($text);
+        $lower = mb_strtolower($trimmed);
+
+        // 1. List active order reminders: "pesanan" / "cek pesanan" / "daftar pesanan"
+        if (in_array($lower, ['pesanan', 'cek pesanan', 'daftar pesanan', 'list pesanan'], true)) {
+            $active = $user->orderReminders()
+                ->where('status', 'pending')
+                ->orderBy('next_remind_at')
+                ->get();
+
+            if ($active->isEmpty()) {
+                return "✅ Tidak ada pengingat pesanan yang sedang aktif saat ini.\n\n_Buat baru:_ `pesanan, Mbak Maryam, paket akrab69 sudah titip uang, 7wib`";
+            }
+
+            $lines = ['📌 *Daftar Pengingat Pesanan Aktif*'];
+            foreach ($active as $i => $ord) {
+                $n = $i + 1;
+                $nextWib = CarbonImmutable::parse($ord->next_remind_at ?? $ord->scheduled_at)
+                    ->setTimezone(OrderReminderService::TZ)
+                    ->translatedFormat('d M Y, H:i');
+                $countNote = $ord->reminder_count > 0 ? " · Sudah diingatkan {$ord->reminder_count}x" : '';
+                $lines[] = "{$n}. *{$ord->customer_name}* (#{$ord->id})";
+                $lines[] = "   • Pesanan: {$ord->description}";
+                $lines[] = "   • Notif berikut: *{$nextWib} WIB*{$countNote}";
+            }
+            $lines[] = '';
+            $lines[] = '_Tandai selesai:_ `pesanan <nama> selesai`';
+
+            return implode("\n", $lines);
+        }
+
+        // 2. Mark order completed: "pesanan Mbak Maryam selesai" / "pesanan selesai Mbak Maryam" / "pesanan #3 selesai"
+        $completeQuery = null;
+        if (preg_match('/^pesanan\s+(.+?)\s+(?:selesai|beres|sudah|done)$/iu', $trimmed, $m)) {
+            $completeQuery = trim($m[1]);
+        } elseif (preg_match('/^pesanan\s+(?:selesai|beres|done)\s+(.+)$/iu', $trimmed, $m)) {
+            $completeQuery = trim($m[1]);
+        }
+
+        if ($completeQuery !== null && $completeQuery !== '') {
+            if ($dryRun) {
+                return "🔍 *Preview Selesaikan Pesanan:* akan menandai pesanan *{$completeQuery}* selesai & menghentikan pengingat per jam.";
+            }
+
+            $res = $this->orderReminders->completeByQuery($user, $completeQuery);
+            if ($res['ambiguous']) {
+                $list = $res['candidates']->map(fn (OrderReminder $r) => "• `#{$r->id}` *{$r->customer_name}* — {$r->description}")->implode("\n");
+
+                return "Ada beberapa pesanan yang mirip dengan \"{$completeQuery}\":\n{$list}\n\nKetik lebih spesifik atau pakai nomor, contoh: `pesanan #{$res['candidates']->first()->id} selesai`";
+            }
+
+            if (! $res['ok']) {
+                return "❌ Tidak ditemukan pesanan aktif atas nama \"{$completeQuery}\". Ketik `pesanan` untuk melihat daftar aktif.";
+            }
+
+            $first = $res['completed']->first();
+            $descList = $res['completed']->pluck('description')->implode('; ');
+
+            return implode("\n", [
+                '✅ *Pesanan Selesai!*',
+                "• *Pemesan:* {$first->customer_name}",
+                "• *Pesanan:* {$descList}",
+                '',
+                'Pengingat otomatis per jam untuk pesanan ini sudah dihentikan.',
+            ]);
+        }
+
+        // 3. Create order reminder: "pesanan, Mbak Maryam, paket akrab69 sudah titip uang, 7wib"
+        if (preg_match('/^pesanan\s*[,;:]\s*(.+)$/isu', $trimmed, $m)) {
+            $rawParts = preg_split('/\s*[,;]\s*/', trim($m[1])) ?: [];
+            $parts = array_values(array_filter(array_map('trim', $rawParts), fn ($v) => $v !== ''));
+
+            if (count($parts) < 3) {
+                return "❌ Format pengingat pesanan kurang lengkap.\nGunakan: `pesanan, Nama, Deskripsi pesanan, Jam`\nContoh: `pesanan, Mbak Maryam, paket akrab69 sudah titip uang, 7wib`";
+            }
+
+            $customerName = $parts[0];
+            $timeExpr = $parts[count($parts) - 1];
+            $description = implode(', ', array_slice($parts, 1, count($parts) - 2));
+
+            if ($dryRun) {
+                $previewTime = $this->orderReminders->parseWibTime($timeExpr);
+                if (! $previewTime) {
+                    return "❌ Format jam \"{$timeExpr}\" belum dikenali. Contoh: `7wib`, `07:30`, `19wib`.";
+                }
+
+                return "🔍 *Preview Pengingat Pesanan:* *{$customerName}* — \"{$description}\" mulai *{$previewTime->translatedFormat('d M Y, H:i')} WIB* (berulang tiap 1 jam).";
+            }
+
+            try {
+                $reminder = $this->orderReminders->createFromCommand(
+                    $user,
+                    $senderNumber,
+                    $customerName,
+                    $description,
+                    $timeExpr
+                );
+            } catch (InvalidArgumentException $e) {
+                return '❌ '.$e->getMessage();
+            }
+
+            $schedStr = CarbonImmutable::parse($reminder->scheduled_at)
+                ->setTimezone(OrderReminderService::TZ)
+                ->translatedFormat('d M Y, H:i');
+            $doneCmd = 'pesanan '.mb_strtolower($reminder->customer_name).' selesai';
+
+            return implode("\n", [
+                '📌 *Pengingat Pesanan Tersimpan!*',
+                "• *Pemesan:* {$reminder->customer_name}",
+                "• *Pesanan:* {$reminder->description}",
+                "• *Mulai Diingatkan:* {$schedStr} WIB",
+                '• *Pengulangan:* Setiap 1 jam sekali sampai selesai',
+                '',
+                '_(Murni pengingat: tidak menyentuh saldo atau catatan keuangan.)_',
+                "Tandai selesai kapan saja dengan ketik: `{$doneCmd}`",
+            ]);
+        }
+
+        return null;
     }
 }

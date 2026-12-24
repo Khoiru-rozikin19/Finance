@@ -26,6 +26,7 @@ process.on('unhandledRejection', (reason) => {
 const GATEWAY_PORT = Number(process.env.WA_GATEWAY_PORT || 3001);
 const LARAVEL_PORT = Number(process.env.APP_PORT || 8000);
 const WEBHOOK_URL = process.env.WA_LARAVEL_WEBHOOK_URL || `http://127.0.0.1:${LARAVEL_PORT}/api/wa/webhook`;
+const LARAVEL_API_BASE = WEBHOOK_URL.replace(/\/wa\/webhook\/?$/, '');
 const WEBHOOK_SECRET = process.env.WA_WEBHOOK_SECRET || '';
 
 const authPath = path.join(__dirname, 'auth_info');
@@ -198,6 +199,7 @@ async function connectToWhatsApp() {
                     lidToPhoneMap.set(sock.user.lid.split(':')[0] + '@lid', connectedPhone);
                 }
                 console.log(`[FinBot WA] Terhubung sebagai +${connectedPhone}`);
+                setTimeout(() => { pollDueReminders(); }, 4000);
             }
         });
 
@@ -313,6 +315,90 @@ app.get('/status', (req, res) => {
         phone: connectedPhone,
         timestamp: Date.now(),
     });
+});
+
+async function sendWhatsappText(to, message) {
+    if (!sock || connectionStatus !== 'ready') {
+        throw new Error('Gateway WhatsApp belum terhubung.');
+    }
+
+    const raw = String(to || '').trim();
+    const digits = raw.replace(/\D+/g, '');
+    if (!raw.includes('@') && !digits) {
+        throw new Error('Nomor tujuan kosong.');
+    }
+
+    const targetJid = raw.includes('@') ? raw : `${digits}@s.whatsapp.net`;
+    const sent = await sock.sendMessage(targetJid, { text: String(message || '') });
+    trackSentId(sent?.key?.id);
+
+    return sent;
+}
+
+let isPollingReminders = false;
+async function pollDueReminders() {
+    if (isPollingReminders || connectionStatus !== 'ready' || !sock) return;
+    isPollingReminders = true;
+
+    try {
+        const res = await fetch(`${LARAVEL_API_BASE}/wa/reminders/tick`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-Finbot-Secret': WEBHOOK_SECRET,
+            },
+        });
+
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        const list = Array.isArray(data?.reminders) ? data.reminders : [];
+
+        for (const item of list) {
+            if (!item?.id || !item?.to || !item?.message) continue;
+            try {
+                await sendWhatsappText(item.to, item.message);
+                await fetch(`${LARAVEL_API_BASE}/wa/reminders/${item.id}/sent`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-Finbot-Secret': WEBHOOK_SECRET,
+                    },
+                });
+                console.log(`[FinBot WA] Pengingat pesanan #${item.id} terkirim ke ${item.to} (ke-${item.attempt})`);
+            } catch (sendErr) {
+                console.error(`[FinBot WA] Gagal kirim pengingat #${item.id}:`, sendErr?.message || sendErr);
+            }
+        }
+    } catch (_) {
+        // Ignore transient network errors when web server restarts
+    } finally {
+        isPollingReminders = false;
+    }
+}
+
+setInterval(() => {
+    pollDueReminders();
+}, 20000);
+
+app.post('/send', async (req, res) => {
+    const provided = req.header('X-Finbot-Secret') || '';
+    if (WEBHOOK_SECRET && provided !== WEBHOOK_SECRET) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized' });
+    }
+
+    const { to, message } = req.body || {};
+    if (!to || !message) {
+        return res.status(400).json({ ok: false, error: 'Parameter to dan message wajib diisi.' });
+    }
+
+    try {
+        await sendWhatsappText(to, message);
+        res.json({ ok: true });
+    } catch (err) {
+        res.status(503).json({ ok: false, error: err?.message || 'Gagal mengirim pesan' });
+    }
 });
 
 app.post('/disconnect', async (req, res) => {

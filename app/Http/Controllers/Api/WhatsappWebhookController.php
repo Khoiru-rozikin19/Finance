@@ -3,8 +3,9 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\OrderReminder;
 use App\Models\User;
-use App\Models\WaLog;
+use App\Services\OrderReminderService;
 use App\Services\WhatsappBotService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -67,6 +68,40 @@ class WhatsappWebhookController extends Controller
             'status' => $result['status'],
             'reply' => $result['reply'],
             'transaction_id' => $result['transaction']?->id,
+        ]);
+    }
+
+    public function tickReminders(Request $request, OrderReminderService $reminders): JsonResponse
+    {
+        $providedSecret = (string) $request->header('X-Finbot-Secret', '');
+        $envSecret = (string) config('services.whatsapp.webhook_secret', '');
+
+        if ($envSecret !== '' && ! hash_equals($envSecret, $providedSecret)) {
+            return response()->json(['ok' => false, 'error' => 'Unauthorized'], 401);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'reminders' => $reminders->getDuePayloads(),
+        ]);
+    }
+
+    public function ackReminderSent(Request $request, OrderReminder $reminder, OrderReminderService $reminders): JsonResponse
+    {
+        $providedSecret = (string) $request->header('X-Finbot-Secret', '');
+        $envSecret = (string) config('services.whatsapp.webhook_secret', '');
+
+        if ($envSecret !== '' && ! hash_equals($envSecret, $providedSecret)) {
+            return response()->json(['ok' => false, 'error' => 'Unauthorized'], 401);
+        }
+
+        $updated = $reminders->markDispatched($reminder);
+
+        return response()->json([
+            'ok' => true,
+            'id' => $updated->id,
+            'reminder_count' => $updated->reminder_count,
+            'next_remind_at' => $updated->next_remind_at?->toIso8601String(),
         ]);
     }
 }

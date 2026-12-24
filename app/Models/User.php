@@ -81,4 +81,9 @@ class User extends Authenticatable
     {
         return $this->hasMany(AiProfile::class)->orderByDesc('is_default')->orderBy('sort_order')->orderBy('id');
     }
+
+    public function orderReminders(): HasMany
+    {
+        return $this->hasMany(OrderReminder::class);
+    }
 }
