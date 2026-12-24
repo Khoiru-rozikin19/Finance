@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Transaction extends Model
 {
@@ -70,6 +71,11 @@ class Transaction extends Model
     public function debt(): \Illuminate\Database\Eloquent\Relations\HasOne
     {
         return $this->hasOne(Debt::class);
+    }
+
+    public function debtPayments(): HasMany
+    {
+        return $this->hasMany(DebtPayment::class, 'transaction_id');
     }
 
     public function profitAmount(): int

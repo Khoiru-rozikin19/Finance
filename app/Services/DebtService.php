@@ -377,4 +377,103 @@ class DebtService
             'transacted_at' => $paidAt,
         ]);
     }
+
+    /**
+     * Settle open payable (customer deposit) against a linked sale transaction
+     * without duplicating wallet balance deductions.
+     *
+     * @return array{
+     *     debtor_name: string,
+     *     type: string,
+     *     paid_now: int,
+     *     remaining_after: int,
+     *     settled_debts: int,
+     * }
+     */
+    public function settlePayableWithLinkedTransaction(
+        User $user,
+        string $debtorQuery,
+        int $amount,
+        Transaction $tx,
+        ?string $notes = null,
+    ): array {
+        $normalized = self::normalizeName($debtorQuery);
+
+        return DB::transaction(function () use ($user, $normalized, $debtorQuery, $amount, $tx, $notes): array {
+            $debts = Debt::where('user_id', $user->id)
+                ->where('type', 'payable')
+                ->whereIn('status', ['unpaid', 'partial'])
+                ->where('remaining_amount', '>', 0)
+                ->where('normalized_name', $normalized)
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if ($debts->isEmpty()) {
+                $debts = Debt::where('user_id', $user->id)
+                    ->where('type', 'payable')
+                    ->whereIn('status', ['unpaid', 'partial'])
+                    ->where('remaining_amount', '>', 0)
+                    ->where('normalized_name', 'like', '%'.$normalized.'%')
+                    ->orderBy('created_at')
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get();
+            }
+
+            if ($debts->isEmpty()) {
+                throw new InvalidArgumentException("Tidak ditemukan catatan titipan aktif atas nama \"{$debtorQuery}\".");
+            }
+
+            $totalRemaining = (int) $debts->sum('remaining_amount');
+            if ($amount <= 0 || $amount > $totalRemaining) {
+                throw new InvalidArgumentException('Nominal harga jual melebihi sisa uang titipan.');
+            }
+
+            $displayName = $debts->first()->debtor_name;
+            $toAllocate = $amount;
+            $settledCount = 0;
+
+            foreach ($debts as $debt) {
+                if ($toAllocate <= 0) {
+                    break;
+                }
+
+                $apply = min($toAllocate, (int) $debt->remaining_amount);
+                $newPaid = (int) $debt->paid_amount + $apply;
+                $newRemaining = max(0, (int) $debt->total_amount - $newPaid);
+
+                $debt->update([
+                    'paid_amount' => $newPaid,
+                    'remaining_amount' => $newRemaining,
+                    'status' => $newRemaining === 0 ? 'paid' : 'partial',
+                ]);
+
+                DebtPayment::create([
+                    'debt_id' => $debt->id,
+                    'user_id' => $user->id,
+                    'wallet_id' => null,
+                    'transaction_id' => $tx->id,
+                    'amount' => $apply,
+                    'notes' => $notes,
+                    'paid_at' => $tx->transacted_at,
+                ]);
+
+                if ($newRemaining === 0) {
+                    $settledCount++;
+                }
+
+                $toAllocate -= $apply;
+            }
+
+            return [
+                'debtor_name' => $displayName,
+                'type' => 'payable',
+                'paid_now' => $amount,
+                'remaining_after' => $totalRemaining - $amount,
+                'settled_debts' => $settledCount,
+            ];
+        });
+    }
 }

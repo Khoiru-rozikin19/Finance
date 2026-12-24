@@ -199,25 +199,23 @@ class LedgerService
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($lockedTx->type === 'debt_payment') {
-                $linkedPayments = \App\Models\DebtPayment::where('transaction_id', $lockedTx->id)
-                    ->lockForUpdate()
-                    ->get();
+            $linkedPayments = \App\Models\DebtPayment::where('transaction_id', $lockedTx->id)
+                ->lockForUpdate()
+                ->get();
 
-                foreach ($linkedPayments as $dp) {
-                    $lockedDebt = Debt::whereKey($dp->debt_id)->lockForUpdate()->first();
-                    if ($lockedDebt) {
-                        $newPaid = max(0, (int) $lockedDebt->paid_amount - (int) $dp->amount);
-                        $newRemaining = max(0, (int) $lockedDebt->total_amount - $newPaid);
-                        $newStatus = $newRemaining === 0 ? 'paid' : ($newPaid > 0 ? 'partial' : 'unpaid');
-                        $lockedDebt->update([
-                            'paid_amount' => $newPaid,
-                            'remaining_amount' => $newRemaining,
-                            'status' => $newStatus,
-                        ]);
-                    }
-                    $dp->delete();
+            foreach ($linkedPayments as $dp) {
+                $lockedDebt = Debt::whereKey($dp->debt_id)->lockForUpdate()->first();
+                if ($lockedDebt) {
+                    $newPaid = max(0, (int) $lockedDebt->paid_amount - (int) $dp->amount);
+                    $newRemaining = max(0, (int) $lockedDebt->total_amount - $newPaid);
+                    $newStatus = $newRemaining === 0 ? 'paid' : ($newPaid > 0 ? 'partial' : 'unpaid');
+                    $lockedDebt->update([
+                        'paid_amount' => $newPaid,
+                        'remaining_amount' => $newRemaining,
+                        'status' => $newStatus,
+                    ]);
                 }
+                $dp->delete();
             }
 
             $this->applyWalletDelta($lockedTx, -1);
@@ -309,6 +307,7 @@ class LedgerService
         }
 
         $cashExpected = $amount - $debtAmount;
+        $allowNullWallet = (bool) ($data['allow_null_wallet'] ?? false);
 
         if ($payments !== []) {
             $sumPayments = array_sum(array_column($payments, 'amount'));
@@ -320,7 +319,7 @@ class LedgerService
             $wallet = Wallet::where('user_id', $user->id)->findOrFail($payments[0]['wallet_id']);
         } else {
             $walletId = ! empty($data['wallet_id']) ? (int) $data['wallet_id'] : null;
-            if ($cashExpected > 0 && $walletId === null) {
+            if ($cashExpected > 0 && $walletId === null && ! $allowNullWallet) {
                 throw new InvalidArgumentException('Dompet pembayaran/penerima wajib dipilih.');
             }
             $wallet = $walletId ? Wallet::where('user_id', $user->id)->findOrFail($walletId) : null;

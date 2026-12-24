@@ -152,7 +152,7 @@
                         };
                         $walletDisplay = $tx->payments->isNotEmpty()
                             ? $tx->payments->map(fn ($p) => ($p->wallet?->name ?? '-').' Rp '.number_format($p->amount, 0, ',', '.'))->implode(' + ')
-                            : ($tx->wallet?->name ?? ($tx->debt_amount > 0 ? 'Full Hutang' : '-'));
+                            : ($tx->wallet?->name ?? ($tx->debt_amount > 0 ? 'Full Hutang' : ($tx->debtPayments->isNotEmpty() ? 'Bayar dari Titipan' : '-')));
                         if ($tx->type === 'transfer' && $tx->targetWallet) {
                             $walletDisplay .= ' → '.$tx->targetWallet->name;
                         }

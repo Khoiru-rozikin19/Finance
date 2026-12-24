@@ -335,6 +335,7 @@ class WhatsappBotService
                 '',
                 '*3. Pelunasan & Cicilan* _(Piutang & Hutang/Titipan · default Cash)_',
                 '• Lunas penuh: `eca lunas` · `eca lunas d1` · `mbak maryam lunas, ok`',
+                '• Titipan jadi produk: `mbak maryam lunas akrab69`',
                 '• Cicil: `dimas cicil 50` · `dimas cicil 50k d2` · `dimas bayar 28rb b`',
                 '',
                 '*4. Titip Saldo/Uang* _(Hutang Kita, non-laba)_',
@@ -1584,6 +1585,8 @@ class WhatsappBotService
             } elseif (($tx->amount - $tx->debt_amount) > 0 && $tx->wallet) {
                 $paidDesc[] = $tx->wallet->name;
                 $touchedWallets->put($tx->wallet->id, $tx->wallet);
+            } elseif ($tx->debt_amount <= 0 && $tx->debtPayments()->exists()) {
+                $paidDesc[] = 'Potong Titipan';
             }
 
             $destText = $paidDesc !== [] ? implode(' + ', $paidDesc) : 'Piutang';
@@ -1596,6 +1599,8 @@ class WhatsappBotService
             }
             if ($tx->debt_amount > 0 && $tx->debt) {
                 $lines[] = "• Hutang (*{$tx->debt->debtor_name}*): Rp ".number_format($tx->debt_amount, 0, ',', '.').' (Belum masuk kas)';
+            } elseif ($tx->debt_amount <= 0 && $tx->debtPayments()->exists()) {
+                $lines[] = '• Pelunasan Titipan: Dipotong dari uang titipan (Cash tidak ditambah ganda)';
             }
         } elseif ($tx->type === 'transfer') {
             $lines[] = '• Transfer: '.($tx->wallet?->name ?? '-').' → '.($tx->targetWallet?->name ?? '-');
@@ -1711,6 +1716,10 @@ class WhatsappBotService
                         ? "Bayar Hutang/Titipan → keluar {$act['wallet_name']}"
                         : "Pelunasan → masuk {$act['wallet_name']}";
                     $previewLines[] = "{$num}. *{$act['debtor_name']}* ({$amtLabel} · {$dirLabel})";
+                } elseif ($act['kind'] === 'payable_product_settlement') {
+                    $p = $act['payload'];
+                    $profit = (int) $p['amount'] - (int) $p['cost_amount'];
+                    $previewLines[] = "{$num}. Pelunasan Titipan *{$act['debtor_name']}* → *{$p['title']}* (Rp ".number_format((int) $p['amount'], 0, ',', '.').' · Modal Rp '.number_format((int) $p['cost_amount'], 0, ',', '.').' · Laba +Rp '.number_format($profit, 0, ',', '.').')';
                 } elseif ($act['kind'] === 'payable_deposit') {
                     $previewLines[] = "{$num}. Titip Saldo *{$act['debtor_name']}*: +Rp ".number_format((int) $act['amount'], 0, ',', '.')." → {$act['wallet']->name} (Hutang Kita)";
                 } elseif ($act['kind'] === 'receivable_loan') {
@@ -1763,6 +1772,22 @@ class WhatsappBotService
                             if ($linkedTx) {
                                 $recordedTxs[] = $linkedTx;
                             }
+                        }
+                    } elseif ($act['kind'] === 'payable_product_settlement') {
+                        $payload = $act['payload'];
+                        $payload['source'] = 'wa_rule';
+                        $payload['raw_message'] = count($actions) === 1 ? $text : $act['raw_line'];
+                        $saleTx = $this->ledger->recordTransaction($user, $payload);
+                        $settlement = $this->debts->settlePayableWithLinkedTransaction(
+                            $user,
+                            $act['debtor_name'],
+                            (int) $payload['amount'],
+                            $saleTx,
+                            $act['raw_line']
+                        );
+                        $recordedTxs[] = $saleTx->fresh(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt', 'debtPayments']) ?? $saleTx;
+                        if (count($actions) > 1) {
+                            $recordedPayments[] = $settlement + ['wallet_name' => 'Potong Titipan'];
                         }
                     } elseif ($act['kind'] === 'payable_deposit') {
                         $debt = $this->debts->createStandaloneDebt($user, [
@@ -2102,6 +2127,63 @@ class WhatsappBotService
                     'category_id' => $saleCat?->id,
                 ],
             ];
+        }
+
+        // 4c. Pelunasan titipan memakai produk server ("mbak maryam lunas akrab69", "mbak maryam lunas cfc 15k"):
+        //     memotong saldo server hanya sebesar modal produk, mencatat laba konter, & melunasi titipan tanpa menambah Cash lagi.
+        if (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:lunas|lunasin|lunasi|bayar)\s+([a-z0-9._-]+)(?:\s+(?:harga\s+)?([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?))?$/iu', $line, $m)) {
+            $product = $this->findExactProduct($user, $m[2]);
+            if ($product && $serverWallet) {
+                $sellPrice = ! empty($m[3])
+                    ? $this->parseShortThousandAmount($m[3])
+                    : (int) ($product->sell_price ?? 0);
+
+                if ($sellPrice !== null && $sellPrice > 0) {
+                    $normalized = DebtService::normalizeName($m[1]);
+                    $openPayables = Debt::where('user_id', $user->id)
+                        ->where('type', 'payable')
+                        ->whereIn('status', ['unpaid', 'partial'])
+                        ->where('remaining_amount', '>', 0)
+                        ->where('normalized_name', $normalized)
+                        ->get();
+
+                    if ($openPayables->isEmpty()) {
+                        $openPayables = Debt::where('user_id', $user->id)
+                            ->where('type', 'payable')
+                            ->whereIn('status', ['unpaid', 'partial'])
+                            ->where('remaining_amount', '>', 0)
+                            ->where('normalized_name', 'like', '%'.$normalized.'%')
+                            ->get();
+                    }
+
+                    if ($openPayables->isNotEmpty()
+                        && $openPayables->pluck('normalized_name')->unique()->count() === 1
+                        && (int) $openPayables->sum('remaining_amount') >= $sellPrice) {
+                        $codeTag = $product->custom_code ?: $product->server_code;
+                        $debtorName = $openPayables->first()->debtor_name;
+
+                        return [
+                            'kind' => 'payable_product_settlement',
+                            'raw_line' => $line,
+                            'debtor_name' => $debtorName,
+                            'payload' => [
+                                'scope' => 'konter',
+                                'type' => 'sale',
+                                'title' => "{$codeTag} · {$product->name} (Titipan {$debtorName})",
+                                'amount' => $sellPrice,
+                                'cost_amount' => (int) $product->cost_price,
+                                'debt_amount' => 0,
+                                'wallet_id' => null,
+                                'allow_null_wallet' => true,
+                                'target_wallet_id' => $serverWallet->id,
+                                'category_id' => $saleCat?->id,
+                                'product_id' => $product->id,
+                                'notes' => "Pelunasan titipan {$debtorName} pakai {$codeTag}",
+                            ],
+                        ];
+                    }
+                }
+            }
         }
 
         // 5. Pelunasan & cicilan hutang/piutang maupun titipan/hutang kita:

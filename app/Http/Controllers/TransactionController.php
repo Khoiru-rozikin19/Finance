@@ -37,7 +37,7 @@ class TransactionController extends Controller
         $pendingProfit = (int) $summaryRows->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
 
         $transactions = $query
-            ->with(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt'])
+            ->with(['wallet', 'targetWallet', 'category', 'payments.wallet', 'debt', 'debtPayments'])
             ->latest('transacted_at')
             ->latest('id')
             ->paginate(15)

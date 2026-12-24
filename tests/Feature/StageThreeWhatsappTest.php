@@ -496,4 +496,83 @@ class StageThreeWhatsappTest extends TestCase
         $this->assertSame($startServer - 69000, $server->balance);
         $this->assertSame('paid', $debt->fresh()->status);
     }
+
+    public function test_payable_settlement_with_product_code_cuts_modal_only_and_records_konter_profit(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $user->whatsappSetting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
+
+        $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
+        $server = Wallet::where('user_id', $user->id)->where('is_server_balance', true)->firstOrFail();
+
+        \App\Models\Product::create([
+            'user_id' => $user->id,
+            'category_group' => 'XL',
+            'server_code' => 'XAK69',
+            'custom_code' => 'AKRAB69',
+            'name' => '38GB Reguler + Kuota Area 27 Hari',
+            'cost_price' => 62150,
+            'sell_price' => 69000,
+        ]);
+
+        $startCash = $cash->balance;
+        $startServer = $server->balance;
+
+        // 1. Mbak Maryam titip 69k cash
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'Mbak Maryam titip 69k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $cashAfterTitip = $cash->fresh()->balance;
+        $this->assertSame($startCash + 69000, $cashAfterTitip);
+
+        // 2. Deliver AKRAB69 from server wallet: "mbak maryam lunas akrab69"
+        $resProduct = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'mbak maryam lunas akrab69',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $cash->refresh();
+        $server->refresh();
+
+        // Cash MUST NOT increase twice; Server wallet deducts ONLY modal 62.150!
+        $this->assertSame($cashAfterTitip, $cash->balance);
+        $this->assertSame($startServer - 62150, $server->balance);
+
+        $tx = Transaction::findOrFail($resProduct->json('transaction_id'));
+        $this->assertSame('konter', $tx->scope);
+        $this->assertSame('sale', $tx->type);
+        $this->assertNull($tx->wallet_id);
+        $this->assertSame(69000, $tx->amount);
+        $this->assertSame(62150, $tx->cost_amount);
+        $this->assertSame(6850, $tx->realizedProfitAmount());
+        $this->assertStringContainsString('Potong Titipan', (string) $resProduct->json('reply'));
+
+        $debt = \App\Models\Debt::where('user_id', $user->id)->where('debtor_name', 'Mbak Maryam')->firstOrFail();
+        $this->assertSame('paid', $debt->status);
+        $this->assertSame(0, $debt->remaining_amount);
+
+        // Verify visible in /transactions without double cash wording
+        $this->actingAs($user)
+            ->get('/transactions')
+            ->assertOk()
+            ->assertSee('Bayar dari Titipan');
+
+        // 3. Deleting the sale transaction cleanly refunds OK modal + restores payable debt back to unpaid
+        app(\App\Services\LedgerService::class)->deleteTransaction($user, $tx);
+        $server->refresh();
+        $this->assertSame($startServer, $server->balance);
+        $this->assertSame('unpaid', $debt->fresh()->status);
+        $this->assertSame(69000, $debt->fresh()->remaining_amount);
+    }
 }
