@@ -2024,6 +2024,39 @@ class WhatsappBotService
             ];
         }
 
+        // 7. Pengeluaran cepat diawali "beli": "beli jajan 5k", "beli jajan 5k d1", "beli bensin 30 d2"
+        if (preg_match('/^beli\s+(.+?)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:dari|pakai|via|lewat)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $itemDesc = trim($m[1]);
+            // Guard: do not misclassify kulak/server/pulsa/product top-ups as casual expense
+            if ($itemDesc !== '' && ! preg_match('/\b(saldo|server|chip|kulak|deposit|pulsa|kuota|token)\b/iu', $itemDesc)) {
+                $amount = $this->parseShortThousandAmount($m[2]);
+                $wallet = ! empty($m[3]) ? $this->findFastWallet($m[3], $wallets) : $cashWallet;
+
+                if ($amount !== null && $amount > 0 && $wallet !== null) {
+                    $lowerLine = mb_strtolower($line);
+                    $matchedCat = $this->matchCategory($lowerLine, $categories);
+                    $scope = $matchedCat?->scope
+                        ?? (preg_match('/\b(konter|wifi konter|listrik konter|nota|plastik|kertas|lakban)\b/iu', $lowerLine) ? 'konter' : 'pribadi');
+                    $catId = ($matchedCat && $matchedCat->type === 'expense') ? $matchedCat->id : null;
+
+                    return [
+                        'kind' => 'transaction',
+                        'raw_line' => $line,
+                        'payload' => [
+                            'scope' => $scope,
+                            'type' => 'expense',
+                            'title' => 'Beli '.$itemDesc,
+                            'amount' => $amount,
+                            'cost_amount' => 0,
+                            'wallet_id' => $wallet->id,
+                            'target_wallet_id' => null,
+                            'category_id' => $catId,
+                        ],
+                    ];
+                }
+            }
+        }
+
         return null;
     }
 
@@ -2196,6 +2229,10 @@ class WhatsappBotService
                 $lines[] = "{$n}. *{$tx->title}*: Rp ".number_format($tx->amount, 0, ',', '.')." → {$dest} (Modal Rp ".number_format($tx->cost_amount, 0, ',', '.').", Laba *{$sign}Rp ".number_format(abs($profit), 0, ',', '.').'*)';
             } elseif ($tx->type === 'transfer') {
                 $lines[] = "{$n}. *{$tx->title}*: Rp ".number_format($tx->amount, 0, ',', '.');
+            } elseif ($tx->type === 'expense') {
+                $lines[] = "{$n}. *{$tx->title}*: -Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? 'Cash').')';
+            } elseif ($tx->type === 'income') {
+                $lines[] = "{$n}. *{$tx->title}*: +Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? 'Cash').')';
             }
             if ($tx->wallet_id) {
                 $touchedWalletIds->push($tx->wallet_id);

@@ -1179,6 +1179,20 @@ TXT;
         $this->assertStringContainsString('Total Piutang:', $kasbonList['reply']);
         $this->assertStringContainsString('Total Hutang Kita:', $kasbonList['reply']);
 
+        // "beli <item> <amount> [wallet]" defaults to Cash and parses multi-line expenses in fast-path
+        $cashBeforeBeli = $cash->fresh()->balance;
+        $dana2BeforeBeli = $dana2->fresh()->balance;
+
+        $rBeliCash = $bot->handleIncomingMessage($user, '628111111111', 'beli jajan 5k');
+        $this->assertSame('processed', $rBeliCash['status']);
+        $this->assertSame($cashBeforeBeli - 5000, $cash->fresh()->balance);
+        $this->assertSame('expense', $rBeliCash['transaction']->type);
+
+        $rBeliMulti = $bot->handleIncomingMessage($user, '628111111111', "beli jajan 5k d2\nbeli kopi 12");
+        $this->assertSame('processed', $rBeliMulti['status']);
+        $this->assertSame($dana2BeforeBeli - 5000, $dana2->fresh()->balance);
+        $this->assertSame($cashBeforeBeli - 5000 - 12000, $cash->fresh()->balance);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 
