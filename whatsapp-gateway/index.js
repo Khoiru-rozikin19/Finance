@@ -41,8 +41,55 @@ let connectedPhone = null;
 let isConnecting = false;
 let reconnectTimer = null;
 
-// Cache LID -> phone digits learned from contacts & chat syncs
+// Cache LID <-> phone digits learned from contacts, chats & outgoing sends
 const lidToPhoneMap = new Map();
+const phoneToJidMap = new Map();
+const phoneJidMapFile = path.join(authPath, 'phone-jid-map.json');
+
+try {
+    if (fs.existsSync(phoneJidMapFile)) {
+        const saved = JSON.parse(fs.readFileSync(phoneJidMapFile, 'utf8'));
+        if (saved && typeof saved === 'object') {
+            for (const [phone, jid] of Object.entries(saved)) {
+                if (phone && jid) {
+                    phoneToJidMap.set(String(phone), String(jid));
+                    if (String(jid).endsWith('@lid')) {
+                        lidToPhoneMap.set(String(jid), String(phone));
+                    }
+                }
+            }
+        }
+    }
+} catch (_) {}
+
+function persistPhoneJidMap() {
+    try {
+        const obj = Object.fromEntries(phoneToJidMap.entries());
+        fs.writeFileSync(phoneJidMapFile, JSON.stringify(obj), 'utf8');
+    } catch (_) {}
+}
+
+function savePhoneJidMapping(phone, jid) {
+    const digits = extractPhoneDigits(phone);
+    const cleanJid = String(jid || '').trim();
+    if (!digits || !cleanJid) return;
+
+    const normalizedJid = cleanJid.includes('@')
+        ? `${cleanJid.split('@')[0].split(':')[0]}@${cleanJid.split('@')[1]}`
+        : cleanJid;
+
+    if (normalizedJid.endsWith('@lid')) {
+        lidToPhoneMap.set(normalizedJid, digits);
+    }
+
+    if (phoneToJidMap.get(digits) !== normalizedJid) {
+        const existing = phoneToJidMap.get(digits);
+        if (!existing || normalizedJid.endsWith('@lid') || !existing.endsWith('@lid')) {
+            phoneToJidMap.set(digits, normalizedJid);
+            persistPhoneJidMap();
+        }
+    }
+}
 
 // Track message IDs sent by this bot so "Message Yourself" never loops
 const sentMessageIds = new Set();
@@ -78,7 +125,7 @@ function rememberContactMapping(contact) {
     if (lid && pn) {
         const digits = extractPhoneDigits(pn);
         if (digits) {
-            lidToPhoneMap.set(lid, digits);
+            savePhoneJidMapping(digits, lid);
         }
     }
 }
@@ -93,7 +140,11 @@ async function resolveSenderPhone(currentSock, msg) {
         if (candidate && String(candidate).includes('@s.whatsapp.net')) {
             const digits = extractPhoneDigits(candidate);
             if (digits) {
-                if (jid.endsWith('@lid')) lidToPhoneMap.set(jid, digits);
+                if (jid.endsWith('@lid')) {
+                    savePhoneJidMapping(digits, jid);
+                } else {
+                    savePhoneJidMapping(digits, candidate);
+                }
                 return digits;
             }
         }
@@ -112,7 +163,7 @@ async function resolveSenderPhone(currentSock, msg) {
                 const pnJid = await Promise.resolve(lidMapper.getPNForLID(jid));
                 const digits = extractPhoneDigits(pnJid);
                 if (digits) {
-                    lidToPhoneMap.set(jid, digits);
+                    savePhoneJidMapping(digits, jid);
                     return digits;
                 }
             }
@@ -196,7 +247,7 @@ async function connectToWhatsApp() {
                 latestQrDataUrl = null;
                 connectedPhone = extractPhoneDigits(sock.user?.id || '');
                 if (sock.user?.lid && connectedPhone) {
-                    lidToPhoneMap.set(sock.user.lid.split(':')[0] + '@lid', connectedPhone);
+                    savePhoneJidMapping(connectedPhone, sock.user.lid.split(':')[0] + '@lid');
                 }
                 console.log(`[FinBot WA] Terhubung sebagai +${connectedPhone}`);
                 setTimeout(() => { pollDueReminders(); }, 4000);
@@ -229,6 +280,9 @@ async function connectToWhatsApp() {
 
                     const botPhone = extractPhoneDigits(sock.user?.id || '');
                     const senderPhone = await resolveSenderPhone(sock, msg);
+                    if (senderPhone && (jid.endsWith('@lid') || jid.endsWith('@s.whatsapp.net'))) {
+                        savePhoneJidMapping(senderPhone, jid);
+                    }
                     const botLidPrefix = sock.user?.lid ? sock.user.lid.split(':')[0] : '__none__';
 
                     const isSelfChat = Boolean(
@@ -317,6 +371,62 @@ app.get('/status', (req, res) => {
     });
 });
 
+async function resolveCandidateTargetJids(digits) {
+    const candidates = [];
+    const pushUnique = (jid) => {
+        const clean = String(jid || '').trim();
+        if (!clean || !clean.includes('@')) return;
+        const normalized = `${clean.split('@')[0].split(':')[0]}@${clean.split('@')[1]}`;
+        if (!candidates.includes(normalized)) {
+            candidates.push(normalized);
+        }
+    };
+
+    // 1. Cached active JID learned from incoming chats / contacts (often @lid on Baileys 6.7+)
+    if (phoneToJidMap.has(digits)) {
+        pushUnique(phoneToJidMap.get(digits));
+    }
+
+    // 2. Reverse lookup in lidToPhoneMap
+    for (const [lid, phone] of lidToPhoneMap.entries()) {
+        if (phone === digits) {
+            pushUnique(lid);
+        }
+    }
+
+    // 3. Baileys internal signalRepository PN -> LID lookup
+    try {
+        const lidMapper = sock?.signalRepository?.lidMapping;
+        if (lidMapper?.getLIDForPN) {
+            const lid = await Promise.resolve(lidMapper.getLIDForPN(`${digits}@s.whatsapp.net`));
+            if (lid) pushUnique(lid);
+        }
+    } catch (_) {}
+
+    // 4. Connected account's own LID when notifying self
+    if (connectedPhone && digits === connectedPhone && sock?.user?.lid) {
+        pushUnique(`${sock.user.lid.split(':')[0]}@lid`);
+    }
+
+    // 5. Baileys onWhatsApp lookup (may return .lid or canonical .jid)
+    try {
+        if (typeof sock?.onWhatsApp === 'function') {
+            const results = await sock.onWhatsApp(digits);
+            if (Array.isArray(results)) {
+                for (const item of results) {
+                    if (item?.lid) pushUnique(item.lid);
+                    if (item?.jid) pushUnique(item.jid);
+                }
+            }
+        }
+    } catch (_) {}
+
+    // 6. Standard phone JID fallback
+    pushUnique(`${digits}@s.whatsapp.net`);
+
+    return candidates;
+}
+
 async function sendWhatsappText(to, message) {
     if (!sock || connectionStatus !== 'ready') {
         throw new Error('Gateway WhatsApp belum terhubung.');
@@ -328,11 +438,25 @@ async function sendWhatsappText(to, message) {
         throw new Error('Nomor tujuan kosong.');
     }
 
-    const targetJid = raw.includes('@') ? raw : `${digits}@s.whatsapp.net`;
-    const sent = await sock.sendMessage(targetJid, { text: String(message || '') });
-    trackSentId(sent?.key?.id);
+    const candidates = raw.includes('@') ? [raw] : await resolveCandidateTargetJids(digits);
+    const textPayload = { text: String(message || '') };
+    let lastErr = null;
 
-    return sent;
+    for (const targetJid of candidates) {
+        try {
+            const sent = await sock.sendMessage(targetJid, textPayload);
+            trackSentId(sent?.key?.id);
+            if (digits) {
+                savePhoneJidMapping(digits, targetJid);
+            }
+            return sent;
+        } catch (err) {
+            lastErr = err;
+            console.warn(`[FinBot WA] Percobaan kirim ke ${targetJid} gagal (${err?.message || err}), coba kandidat lain...`);
+        }
+    }
+
+    throw lastErr || new Error('Gagal mengirim pesan WhatsApp.');
 }
 
 let isPollingReminders = false;
