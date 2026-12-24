@@ -2024,19 +2024,38 @@ class WhatsappBotService
             ];
         }
 
-        // 7. Pengeluaran cepat diawali "beli": "beli jajan 5k", "beli jajan 5k d1", "beli bensin 30 d2"
-        if (preg_match('/^beli\s+(.+?)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:dari|pakai|via|lewat)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
-            $itemDesc = trim($m[1]);
-            // Guard: do not misclassify kulak/server/pulsa/product top-ups as casual expense
-            if ($itemDesc !== '' && ! preg_match('/\b(saldo|server|chip|kulak|deposit|pulsa|kuota|token)\b/iu', $itemDesc)) {
-                $amount = $this->parseShortThousandAmount($m[2]);
-                $wallet = ! empty($m[3]) ? $this->findFastWallet($m[3], $wallets) : $cashWallet;
+        // 7. Pengeluaran cepat ("beli ...", "bayar ...", "jajan ...", "makan ...", "parkir ...", "bensin ..."):
+        //    otomatis ambil Cash jika dompet di belakang tidak ditulis.
+        $expenseVerb = null;
+        $expenseItem = null;
+        $expenseAmtTok = null;
+        $expenseWalletTok = null;
+
+        if (preg_match('/^(beli|bayar|jajan|makan|minum|ngopi|parkir|ongkir|bensin)\s+(.+?)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:dari|pakai|via|lewat)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $expenseVerb = mb_strtolower($m[1]);
+            $expenseItem = trim($m[2]);
+            $expenseAmtTok = $m[3];
+            $expenseWalletTok = $m[4] ?? null;
+        } elseif (preg_match('/^(jajan|makan|minum|ngopi|parkir|ongkir|bensin)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:dari|pakai|via|lewat)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $expenseVerb = mb_strtolower($m[1]);
+            $expenseItem = '';
+            $expenseAmtTok = $m[2];
+            $expenseWalletTok = $m[3] ?? null;
+        }
+
+        if ($expenseVerb !== null && $expenseAmtTok !== null) {
+            $fullDesc = trim($expenseVerb.' '.$expenseItem);
+            $hasBlockedWord = (bool) preg_match('/\b(saldo|server|chip|kulak|deposit|pulsa|kuota|token|hutang|utang|kasbon|cicilan|titipan|angsuran|pinjaman|pelanggan)\b/iu', $fullDesc);
+
+            if (! $hasBlockedWord) {
+                $amount = $this->parseShortThousandAmount($expenseAmtTok);
+                $wallet = ! empty($expenseWalletTok) ? $this->findFastWallet($expenseWalletTok, $wallets) : $cashWallet;
 
                 if ($amount !== null && $amount > 0 && $wallet !== null) {
                     $lowerLine = mb_strtolower($line);
                     $matchedCat = $this->matchCategory($lowerLine, $categories);
                     $scope = $matchedCat?->scope
-                        ?? (preg_match('/\b(konter|wifi konter|listrik konter|nota|plastik|kertas|lakban)\b/iu', $lowerLine) ? 'konter' : 'pribadi');
+                        ?? (preg_match('/\b(konter|wifi|listrik konter|nota|plastik|kertas|lakban)\b/iu', $lowerLine) ? 'konter' : 'pribadi');
                     $catId = ($matchedCat && $matchedCat->type === 'expense') ? $matchedCat->id : null;
 
                     return [
@@ -2045,7 +2064,7 @@ class WhatsappBotService
                         'payload' => [
                             'scope' => $scope,
                             'type' => 'expense',
-                            'title' => 'Beli '.$itemDesc,
+                            'title' => ucfirst($expenseVerb).($expenseItem !== '' ? ' '.$expenseItem : ''),
                             'amount' => $amount,
                             'cost_amount' => 0,
                             'wallet_id' => $wallet->id,

@@ -1188,10 +1188,10 @@ TXT;
         $this->assertSame($cashBeforeBeli - 5000, $cash->fresh()->balance);
         $this->assertSame('expense', $rBeliCash['transaction']->type);
 
-        $rBeliMulti = $bot->handleIncomingMessage($user, '628111111111', "beli jajan 5k d2\nbeli kopi 12");
+        $rBeliMulti = $bot->handleIncomingMessage($user, '628111111111', "beli jajan 5k d2\nbeli kopi 12\nbayar wifi 100k\njajan 5k\nparkir 2 d2");
         $this->assertSame('processed', $rBeliMulti['status']);
-        $this->assertSame($dana2BeforeBeli - 5000, $dana2->fresh()->balance);
-        $this->assertSame($cashBeforeBeli - 5000 - 12000, $cash->fresh()->balance);
+        $this->assertSame($dana2BeforeBeli - 5000 - 2000, $dana2->fresh()->balance);
+        $this->assertSame($cashBeforeBeli - 5000 - 12000 - 100000 - 5000, $cash->fresh()->balance);
 
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
