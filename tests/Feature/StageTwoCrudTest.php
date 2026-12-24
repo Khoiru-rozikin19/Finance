@@ -52,10 +52,41 @@ class StageTwoCrudTest extends TestCase
         $this->assertSame(1250000, $mandiri->balance);
         $this->assertDatabaseHas('transactions', [
             'wallet_id' => $mandiri->id,
-            'type' => 'income',
+            'type' => 'adjustment',
             'amount' => 250000,
+            'balance_delta' => 250000,
             'title' => 'Penyesuaian Saldo: Bank Mandiri',
         ]);
+
+        // Negative adjustment (Opname -150,000)
+        $this->actingAs($user)
+            ->post("/wallets/{$mandiri->id}/adjust", [
+                'actual_balance' => 1100000,
+                'notes' => 'Selisih kas fisik',
+            ])
+            ->assertRedirect(route('wallets.index'));
+
+        $mandiri->refresh();
+        $this->assertSame(1100000, $mandiri->balance);
+        $negTx = \App\Models\Transaction::where('wallet_id', $mandiri->id)
+            ->where('type', 'adjustment')
+            ->where('balance_delta', -150000)
+            ->firstOrFail();
+
+        // Neither +250k nor -150k adjustment should appear in cashflow income/expense summary
+        $txRes = $this->actingAs($user)->get("/transactions?wallet_id={$mandiri->id}");
+        $txRes->assertStatus(200);
+        $summary = $txRes->viewData('summary');
+        $this->assertSame(0, $summary['in']);
+        $this->assertSame(0, $summary['out']);
+
+        // Deleting an adjustment transaction reverts the wallet balance
+        $this->actingAs($user)
+            ->delete("/transactions/{$negTx->id}")
+            ->assertRedirect();
+
+        $mandiri->refresh();
+        $this->assertSame(1250000, $mandiri->balance);
 
         // Deleting wallet with history archives instead of wiping ledger
         $this->actingAs($user)

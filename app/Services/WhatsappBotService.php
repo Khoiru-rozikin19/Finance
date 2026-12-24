@@ -1460,6 +1460,13 @@ class WhatsappBotService
             if ($tx->wallet) {
                 $touchedWallets->put($tx->wallet->id, $tx->wallet);
             }
+        } elseif ($tx->type === 'adjustment') {
+            $delta = (int) ($tx->balance_delta ?? 0);
+            $sign = $delta >= 0 ? '+' : '-';
+            $lines[] = "• Penyesuaian Saldo: {$sign}Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? '-').')';
+            if ($tx->wallet) {
+                $touchedWallets->put($tx->wallet->id, $tx->wallet);
+            }
         } else {
             $sign = $tx->type === 'income' ? '+' : '-';
             $lines[] = "• Nominal: {$sign}Rp ".number_format($tx->amount, 0, ',', '.').' ('.($tx->wallet?->name ?? '-').')';

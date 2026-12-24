@@ -67,7 +67,7 @@ class AiDatabaseToolsService
                     'type' => 'OBJECT',
                     'properties' => [
                         'scope' => ['type' => 'STRING', 'description' => 'Filter ruang: all, pribadi, atau konter.'],
-                        'type' => ['type' => 'STRING', 'description' => 'Filter jenis: all, sale, expense, income, atau transfer.'],
+                        'type' => ['type' => 'STRING', 'description' => 'Filter jenis: all, sale, expense, income, transfer, atau adjustment.'],
                         'wallet_name' => ['type' => 'STRING', 'description' => 'Nama atau alias dompet, misal Cash, DANA, BCA.'],
                         'category_name' => ['type' => 'STRING', 'description' => 'Nama kategori (opsional).'],
                         'start_date' => ['type' => 'STRING', 'description' => 'Tanggal mulai format YYYY-MM-DD (opsional).'],
@@ -306,7 +306,7 @@ class AiDatabaseToolsService
             ],
             [
                 'name' => 'adjust_wallet_balance',
-                'description' => 'Opname / sesuaikan saldo suatu dompet ke nominal fisik nyata saat ini dan catat selisihnya.',
+                'description' => 'Opname / sesuaikan saldo suatu dompet ke nominal fisik nyata saat ini dan catat selisihnya sebagai penyesuaian non-arus-kas (bukan pemasukan atau pengeluaran).',
                 'parameters' => [
                     'type' => 'OBJECT',
                     'properties' => [
@@ -465,7 +465,7 @@ class AiDatabaseToolsService
         }
 
         $type = (string) ($args['type'] ?? 'all');
-        if (in_array($type, ['sale', 'expense', 'income', 'transfer'], true)) {
+        if (in_array($type, ['sale', 'expense', 'income', 'transfer', 'adjustment'], true)) {
             $query->where('type', $type);
         }
 
@@ -519,6 +519,7 @@ class AiDatabaseToolsService
                 'type' => $t->type,
                 'title' => $t->title,
                 'amount' => $t->amount,
+                'balance_delta' => $t->balance_delta,
                 'cost_amount' => $t->cost_amount,
                 'profit' => $t->profitAmount(),
                 'wallet' => $t->wallet?->name,
@@ -925,6 +926,9 @@ class AiDatabaseToolsService
         if (! $tx) {
             return ['ok' => false, 'error' => 'Transaksi tidak ditemukan.'];
         }
+        if ($tx->type === 'adjustment') {
+            return ['ok' => false, 'error' => 'Catatan penyesuaian saldo (opname) tidak dapat diubah; gunakan adjust_wallet_balance atau hapus transaksi ini.'];
+        }
 
         $walletId = $tx->wallet_id;
         if (! empty($args['wallet_name'])) {
@@ -1323,7 +1327,7 @@ class AiDatabaseToolsService
         }
 
         $actualBalance = max(0, (int) ($args['actual_balance'] ?? 0));
-        $tx = $this->ledger->adjustWalletBalance($user, $wallet, $actualBalance, $args['notes'] ?? null);
+        $tx = $this->ledger->adjustWalletBalance($user, $wallet, $actualBalance, $args['notes'] ?? null, 'wa_ai');
         if ($tx) {
             $this->touchedTransactionIds[] = $tx->id;
         }
@@ -1332,6 +1336,8 @@ class AiDatabaseToolsService
             'ok' => true,
             'wallet' => $wallet->name,
             'new_balance' => $actualBalance,
+            'diff' => $tx ? (int) $tx->balance_delta : 0,
+            'counted_as_income_or_expense' => false,
             'adjustment_tx_id' => $tx?->id,
         ];
     }

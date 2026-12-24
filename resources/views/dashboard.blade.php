@@ -400,10 +400,13 @@
                 <tbody id="tx-tbody">
                     @foreach ($transactions as $tx)
                         @php
-                            $sign = in_array($tx->type, ['income', 'sale'], true) ? '+' : ($tx->type === 'expense' ? '-' : '');
+                            $sign = $tx->type === 'adjustment'
+                                ? (((int) ($tx->balance_delta ?? 0) >= 0) ? '+' : '-')
+                                : (in_array($tx->type, ['income', 'sale'], true) ? '+' : ($tx->type === 'expense' ? '-' : ''));
                             $amtColor = match ($tx->type) {
                                 'income', 'sale' => 'text-emerald-700 dark:text-emerald-400',
                                 'transfer' => 'text-blue-700 dark:text-blue-400',
+                                'adjustment' => 'text-sky-700 dark:text-sky-300',
                                 default => 'text-rose-700 dark:text-rose-400',
                             };
                             $walletDisplay = $tx->wallet?->name ?? '-';
@@ -426,8 +429,8 @@
                                     <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase {{ $tx->scope === 'konter' ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300' : 'bg-slate-500/15 text-slate-700 dark:text-slate-300' }}">
                                         {{ $tx->scope }}
                                     </span>
-                                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300">
-                                        {{ $tx->category?->name ?? 'Tanpa Kategori' }}
+                                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold {{ $tx->type === 'adjustment' ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-blue-500/10 text-blue-700 dark:text-blue-300' }}">
+                                        {{ $tx->type === 'adjustment' ? 'Penyesuaian Saldo' : ($tx->category?->name ?? 'Tanpa Kategori') }}
                                     </span>
                                 </div>
                             </td>

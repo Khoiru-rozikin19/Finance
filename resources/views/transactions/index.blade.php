@@ -75,6 +75,7 @@
                     <option value="expense" {{ $filters['type'] === 'expense' ? 'selected' : '' }}>Pengeluaran</option>
                     <option value="income" {{ $filters['type'] === 'income' ? 'selected' : '' }}>Pemasukan / Jasa</option>
                     <option value="transfer" {{ $filters['type'] === 'transfer' ? 'selected' : '' }}>Kulak / Transfer</option>
+                    <option value="adjustment" {{ $filters['type'] === 'adjustment' ? 'selected' : '' }}>Penyesuaian Saldo</option>
                 </select>
             </div>
 
@@ -121,10 +122,13 @@
             <tbody>
                 @forelse ($transactions as $tx)
                     @php
-                        $sign = in_array($tx->type, ['income', 'sale'], true) ? '+' : ($tx->type === 'expense' ? '-' : '');
+                        $sign = $tx->type === 'adjustment'
+                            ? (((int) ($tx->balance_delta ?? 0) >= 0) ? '+' : '-')
+                            : (in_array($tx->type, ['income', 'sale'], true) ? '+' : ($tx->type === 'expense' ? '-' : ''));
                         $amtColor = match ($tx->type) {
                             'income', 'sale' => 'text-emerald-700 dark:text-emerald-400',
                             'transfer' => 'text-blue-700 dark:text-blue-400',
+                            'adjustment' => 'text-sky-700 dark:text-sky-300',
                             default => 'text-rose-700 dark:text-rose-400',
                         };
                         $walletDisplay = $tx->payments->isNotEmpty()
@@ -149,8 +153,8 @@
                                 <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase {{ $tx->scope === 'konter' ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300' : 'bg-slate-500/15 text-slate-700 dark:text-slate-300' }}">
                                     {{ $tx->scope }}
                                 </span>
-                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300">
-                                    {{ $tx->category?->name ?? 'Tanpa Kategori' }}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold {{ $tx->type === 'adjustment' ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-blue-500/10 text-blue-700 dark:text-blue-300' }}">
+                                    {{ $tx->type === 'adjustment' ? 'Penyesuaian Saldo' : ($tx->category?->name ?? 'Tanpa Kategori') }}
                                 </span>
                             </div>
                         </td>
@@ -176,26 +180,28 @@
                         </td>
                         <td>
                             <div class="flex items-center gap-1.5">
-                                <button
-                                    type="button"
-                                    data-edit-tx
-                                    data-action="{{ route('transactions.update', $tx) }}"
-                                    data-type="{{ $tx->type }}"
-                                    data-scope="{{ $tx->scope }}"
-                                    data-title="{{ $tx->title }}"
-                                    data-wallet="{{ $tx->wallet_id }}"
-                                    data-target="{{ $tx->target_wallet_id ?? '' }}"
-                                    data-category="{{ $tx->category_id ?? '' }}"
-                                    data-amount="{{ $tx->amount }}"
-                                    data-cost="{{ $tx->cost_amount }}"
-                                    data-date="{{ $tx->transacted_at->format('Y-m-d\TH:i') }}"
-                                    data-notes="{{ $tx->notes ?? '' }}"
-                                    class="m3-chip min-h-8 px-3 text-[11px]"
-                                >Edit</button>
+                                @if ($tx->type !== 'adjustment')
+                                    <button
+                                        type="button"
+                                        data-edit-tx
+                                        data-action="{{ route('transactions.update', $tx) }}"
+                                        data-type="{{ $tx->type }}"
+                                        data-scope="{{ $tx->scope }}"
+                                        data-title="{{ $tx->title }}"
+                                        data-wallet="{{ $tx->wallet_id }}"
+                                        data-target="{{ $tx->target_wallet_id ?? '' }}"
+                                        data-category="{{ $tx->category_id ?? '' }}"
+                                        data-amount="{{ $tx->amount }}"
+                                        data-cost="{{ $tx->cost_amount }}"
+                                        data-date="{{ $tx->transacted_at->format('Y-m-d\TH:i') }}"
+                                        data-notes="{{ $tx->notes ?? '' }}"
+                                        class="m3-chip min-h-8 px-3 text-[11px]"
+                                    >Edit</button>
+                                @endif
                                 <form method="POST" action="{{ route('transactions.destroy', $tx) }}">
                                     @csrf
                                     @method('DELETE')
-                                    <button type="submit" class="m3-chip min-h-8 px-2.5 text-[11px] text-rose-700 dark:text-rose-400 border-rose-500/30" onclick="return confirm('Hapus transaksi ini? Saldo dompet akan otomatis dikembalikan.')">Hapus</button>
+                                    <button type="submit" class="m3-chip min-h-8 px-2.5 text-[11px] text-rose-700 dark:text-rose-400 border-rose-500/30" onclick="return confirm('Hapus catatan ini? Saldo dompet akan otomatis dikembalikan.')">Hapus</button>
                                 </form>
                             </div>
                         </td>

@@ -19,6 +19,7 @@ class Transaction extends Model
         'amount',
         'cost_amount',
         'debt_amount',
+        'balance_delta',
         'source',
         'raw_message',
         'notes',
@@ -31,6 +32,7 @@ class Transaction extends Model
             'amount' => 'integer',
             'cost_amount' => 'integer',
             'debt_amount' => 'integer',
+            'balance_delta' => 'integer',
             'transacted_at' => 'datetime',
         ];
     }

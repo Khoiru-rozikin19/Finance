@@ -97,6 +97,9 @@ class LedgerService
                 ->firstOrFail();
 
             // Revert old wallet balance effects
+            if ($lockedTx->type === 'adjustment') {
+                throw new InvalidArgumentException('Riwayat penyesuaian saldo tidak dapat diubah menjadi transaksi biasa. Hapus lalu lakukan opname ulang jika perlu.');
+            }
             $this->applyWalletDelta($lockedTx, -1);
 
             [$wallet, $targetWallet, $category, $product, $payments, $debtAmount, $debtorName] =
@@ -200,15 +203,21 @@ class LedgerService
     }
 
     /**
-     * Adjust a wallet's balance to an actual counted amount (Opname Kas/Saldo Server).
+     * Adjust a wallet's balance to an actual counted amount (Opname Kas/Saldo Server)
+     * without counting the difference as cashflow income or expense.
      */
-    public function adjustWalletBalance(User $user, Wallet $wallet, int $actualBalance, ?string $notes = null): ?Transaction
-    {
+    public function adjustWalletBalance(
+        User $user,
+        Wallet $wallet,
+        int $actualBalance,
+        ?string $notes = null,
+        string $source = 'web',
+    ): ?Transaction {
         if ($wallet->user_id !== $user->id) {
             abort(403);
         }
 
-        return DB::transaction(function () use ($user, $wallet, $actualBalance, $notes): ?Transaction {
+        return DB::transaction(function () use ($user, $wallet, $actualBalance, $notes, $source): ?Transaction {
             $lockedWallet = Wallet::whereKey($wallet->id)->lockForUpdate()->firstOrFail();
             $diff = $actualBalance - (int) $lockedWallet->balance;
 
@@ -216,13 +225,12 @@ class LedgerService
                 return null;
             }
 
-            $type = $diff > 0 ? 'income' : 'expense';
             $scope = $lockedWallet->is_server_balance ? 'konter' : 'pribadi';
 
             $tx = Transaction::create([
                 'user_id' => $user->id,
                 'scope' => $scope,
-                'type' => $type,
+                'type' => 'adjustment',
                 'wallet_id' => $lockedWallet->id,
                 'target_wallet_id' => null,
                 'category_id' => null,
@@ -230,7 +238,8 @@ class LedgerService
                 'amount' => abs($diff),
                 'cost_amount' => 0,
                 'debt_amount' => 0,
-                'source' => 'web',
+                'balance_delta' => $diff,
+                'source' => $source,
                 'notes' => $notes ?: 'Opname / penyesuaian saldo dompet',
                 'transacted_at' => CarbonImmutable::now(),
             ]);
@@ -386,6 +395,13 @@ class LedgerService
             if ($targetWallet && $costAmount !== 0) {
                 // Cost > 0 reduces modal wallet; Cost < 0 (cashback PPOB) credits modal wallet.
                 $targetWallet->decrement('balance', $direction * $costAmount);
+            }
+        } elseif ($tx->type === 'adjustment') {
+            if ($mainWallet) {
+                $delta = (int) ($tx->balance_delta ?? 0);
+                if ($delta !== 0) {
+                    $mainWallet->increment('balance', $direction * $delta);
+                }
             }
         }
     }
