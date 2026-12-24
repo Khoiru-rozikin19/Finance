@@ -333,8 +333,8 @@ class WhatsappBotService
                 '• Pakai DP: `kasbon nopa cfc dp 10` · `kasbon andra ok 23150, 25k dp 10k d2`',
                 '• Pinjam tanpa laba: `kasbon rina c 20k` · `kasbon edo d2 50`',
                 '',
-                '*3. Pelunasan & Cicilan* _(default masuk Cash)_',
-                '• Lunas penuh: `eca lunas` · `eca lunas d1` · `rijal lunasin gp`',
+                '*3. Pelunasan & Cicilan* _(Piutang & Hutang/Titipan · default Cash)_',
+                '• Lunas penuh: `eca lunas` · `eca lunas d1` · `mbak maryam lunas, ok`',
                 '• Cicil: `dimas cicil 50` · `dimas cicil 50k d2` · `dimas bayar 28rb b`',
                 '',
                 '*4. Titip Saldo/Uang* _(Hutang Kita, non-laba)_',
@@ -1707,7 +1707,10 @@ class WhatsappBotService
                     $amtLabel = $act['amount'] > 0
                         ? 'Rp '.number_format((int) $act['amount'], 0, ',', '.')
                         : 'Lunas Penuh';
-                    $previewLines[] = "{$num}. Pelunasan *{$act['debtor_name']}* ({$amtLabel}) → {$act['wallet_name']}";
+                    $dirLabel = ($act['debt_type'] ?? 'receivable') === 'payable'
+                        ? "Bayar Hutang/Titipan → keluar {$act['wallet_name']}"
+                        : "Pelunasan → masuk {$act['wallet_name']}";
+                    $previewLines[] = "{$num}. *{$act['debtor_name']}* ({$amtLabel} · {$dirLabel})";
                 } elseif ($act['kind'] === 'payable_deposit') {
                     $previewLines[] = "{$num}. Titip Saldo *{$act['debtor_name']}*: +Rp ".number_format((int) $act['amount'], 0, ',', '.')." → {$act['wallet']->name} (Hutang Kita)";
                 } elseif ($act['kind'] === 'receivable_loan') {
@@ -1749,10 +1752,18 @@ class WhatsappBotService
                             $act['debtor_name'],
                             (int) $act['amount'],
                             $act['wallet'],
-                            'receivable',
-                            $act['raw_line']
+                            $act['debt_type'] ?? null,
+                            $act['raw_line'],
+                            'wa_rule',
+                            count($actions) === 1 ? $text : $act['raw_line']
                         );
                         $recordedPayments[] = $res;
+                        if (! empty($res['transaction_id'])) {
+                            $linkedTx = Transaction::find($res['transaction_id']);
+                            if ($linkedTx) {
+                                $recordedTxs[] = $linkedTx;
+                            }
+                        }
                     } elseif ($act['kind'] === 'payable_deposit') {
                         $debt = $this->debts->createStandaloneDebt($user, [
                             'type' => 'payable',
@@ -2093,12 +2104,16 @@ class WhatsappBotService
             ];
         }
 
-        // 5. Pelunasan & cicilan hutang: "eca lunas", "eca lunas cash", "dimas cicil 50k", "dimas cicil 50 d1", "dimas bayar 50k cash"
+        // 5. Pelunasan & cicilan hutang/piutang maupun titipan/hutang kita:
+        //    "eca lunas", "eca lunas cash", "mbak maryam lunas, ok", "dimas cicil 50k", "dimas bayar 50k dari ok"
         $debtPayMatch = null;
-        if (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:lunas|lunasin|lunasi)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
-            $debtPayMatch = ['name' => $m[1], 'amount_token' => null, 'wallet_token' => $m[2] ?? null];
-        } elseif (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:cicil|nyicil|bayar(?:\s+(?:hutang|utang))?)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s+(?:(?:masuk(?:\s+ke)?|ke)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
-            $debtPayMatch = ['name' => $m[1], 'amount_token' => $m[2], 'wallet_token' => $m[3] ?? null];
+        $debtPayConnector = null;
+        if (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:lunas|lunasin|lunasi)(?:\s*[,:]?\s*(?:(masuk(?:\s+ke)?|ke|dari|pakai|via|lewat)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $debtPayMatch = ['name' => $m[1], 'amount_token' => null, 'wallet_token' => $m[3] ?? null];
+            $debtPayConnector = mb_strtolower(trim((string) ($m[2] ?? '')));
+        } elseif (preg_match('/^([a-z][a-z\s.]{1,40}?)\s+(?:cicil|nyicil|bayar(?:\s+(?:hutang|utang|titipan))?)\s+([0-9]+(?:[.,][0-9]+)*(?:k|rb|ribu|jt|juta)?)(?:\s*[,:]?\s*(?:(masuk(?:\s+ke)?|ke|dari|pakai|via|lewat)\s+)?([a-z0-9._\/-]+))?$/iu', $line, $m)) {
+            $debtPayMatch = ['name' => $m[1], 'amount_token' => $m[2], 'wallet_token' => $m[4] ?? null];
+            $debtPayConnector = mb_strtolower(trim((string) ($m[3] ?? '')));
         }
 
         if ($debtPayMatch !== null) {
@@ -2111,7 +2126,6 @@ class WhatsappBotService
 
             $normalized = DebtService::normalizeName($debtPayMatch['name']);
             $openDebts = Debt::where('user_id', $user->id)
-                ->where('type', 'receivable')
                 ->whereIn('status', ['unpaid', 'partial'])
                 ->where('remaining_amount', '>', 0)
                 ->where('normalized_name', $normalized)
@@ -2119,7 +2133,6 @@ class WhatsappBotService
 
             if ($openDebts->isEmpty()) {
                 $openDebts = Debt::where('user_id', $user->id)
-                    ->where('type', 'receivable')
                     ->whereIn('status', ['unpaid', 'partial'])
                     ->where('remaining_amount', '>', 0)
                     ->where('normalized_name', 'like', '%'.$normalized.'%')
@@ -2128,6 +2141,15 @@ class WhatsappBotService
 
             if ($openDebts->isEmpty() || $openDebts->pluck('normalized_name')->unique()->count() !== 1) {
                 return null;
+            }
+
+            $distinctTypes = $openDebts->pluck('type')->unique();
+            $selectedType = $distinctTypes->first();
+            if ($distinctTypes->count() > 1) {
+                $wantsPayable = in_array($debtPayConnector, ['dari', 'pakai'], true)
+                    || (bool) preg_match('/\btitipan\b/iu', $line);
+                $selectedType = $wantsPayable ? 'payable' : 'receivable';
+                $openDebts = $openDebts->where('type', $selectedType)->values();
             }
 
             $totalRemaining = (int) $openDebts->sum('remaining_amount');
@@ -2143,6 +2165,7 @@ class WhatsappBotService
                 'kind' => 'debt_payment',
                 'raw_line' => $line,
                 'debtor_name' => $openDebts->first()->debtor_name,
+                'debt_type' => $selectedType,
                 'amount' => $payAmount,
                 'wallet' => $wallet,
                 'wallet_name' => $wallet->name,
@@ -2540,6 +2563,13 @@ class WhatsappBotService
         $touchedWalletIds = collect();
 
         foreach ($txs as $i => $tx) {
+            if ($tx->type === 'debt_payment' && $payments !== []) {
+                if ($tx->wallet_id) {
+                    $touchedWalletIds->push($tx->wallet_id);
+                }
+
+                continue;
+            }
             $tx->loadMissing(['wallet', 'targetWallet', 'debt']);
             $n = $i + 1;
             if ($tx->type === 'sale') {
@@ -2572,7 +2602,11 @@ class WhatsappBotService
             $statusLabel = ($p['remaining_after'] ?? 0) === 0
                 ? 'Lunas'
                 : 'Sisa Rp '.number_format((int) $p['remaining_after'], 0, ',', '.');
-            $lines[] = '• Pelunasan *'.$p['debtor_name'].'*: +Rp '.number_format((int) $p['paid_now'], 0, ',', '.').' → '.($p['wallet_name'] ?? '-')." ({$statusLabel})";
+            if (($p['type'] ?? 'receivable') === 'payable') {
+                $lines[] = '• Bayar Hutang/Titipan *'.$p['debtor_name'].'*: -Rp '.number_format((int) $p['paid_now'], 0, ',', '.').' dari '.($p['wallet_name'] ?? '-')." ({$statusLabel})";
+            } else {
+                $lines[] = '• Pelunasan Piutang *'.$p['debtor_name'].'*: +Rp '.number_format((int) $p['paid_now'], 0, ',', '.').' → '.($p['wallet_name'] ?? '-')." ({$statusLabel})";
+            }
             if (! empty($p['wallet_name'])) {
                 $pw = $user->wallets()->where('name', $p['wallet_name'])->first();
                 if ($pw) {

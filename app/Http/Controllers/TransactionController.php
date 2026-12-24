@@ -244,7 +244,7 @@ class TransactionController extends Controller
             $query->where('scope', $filters['scope']);
         }
 
-        if (in_array($filters['type'], ['income', 'expense', 'transfer', 'sale', 'adjustment'], true)) {
+        if (in_array($filters['type'], ['income', 'expense', 'transfer', 'sale', 'adjustment', 'debt_payment'], true)) {
             $query->where('type', $filters['type']);
         }
 

@@ -80,6 +80,7 @@
                     <option value="expense" {{ $filters['type'] === 'expense' ? 'selected' : '' }}>Pengeluaran</option>
                     <option value="income" {{ $filters['type'] === 'income' ? 'selected' : '' }}>Pemasukan / Jasa</option>
                     <option value="transfer" {{ $filters['type'] === 'transfer' ? 'selected' : '' }}>Kulak / Transfer</option>
+                    <option value="debt_payment" {{ $filters['type'] === 'debt_payment' ? 'selected' : '' }}>Pelunasan Hutang/Piutang</option>
                     <option value="adjustment" {{ $filters['type'] === 'adjustment' ? 'selected' : '' }}>Penyesuaian Saldo</option>
                 </select>
             </div>
@@ -127,14 +128,27 @@
             <tbody>
                 @forelse ($transactions as $tx)
                     @php
-                        $sign = $tx->type === 'adjustment'
+                        $sign = in_array($tx->type, ['adjustment', 'debt_payment'], true)
                             ? (((int) ($tx->balance_delta ?? 0) >= 0) ? '+' : '-')
                             : (in_array($tx->type, ['income', 'sale'], true) ? '+' : ($tx->type === 'expense' ? '-' : ''));
                         $amtColor = match ($tx->type) {
                             'income', 'sale' => 'text-emerald-700 dark:text-emerald-400',
                             'transfer' => 'text-blue-700 dark:text-blue-400',
                             'adjustment' => 'text-sky-700 dark:text-sky-300',
+                            'debt_payment' => ((int) ($tx->balance_delta ?? 0) >= 0)
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400',
                             default => 'text-rose-700 dark:text-rose-400',
+                        };
+                        $typeBadgeLabel = match ($tx->type) {
+                            'adjustment' => 'Penyesuaian Saldo',
+                            'debt_payment' => ((int) ($tx->balance_delta ?? 0) >= 0) ? 'Pelunasan Piutang' : 'Bayar Hutang/Titipan',
+                            default => $tx->category?->name ?? 'Tanpa Kategori',
+                        };
+                        $typeBadgeClass = match ($tx->type) {
+                            'adjustment' => 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+                            'debt_payment' => 'bg-amber-500/15 text-amber-800 dark:text-amber-300',
+                            default => 'bg-blue-500/10 text-blue-700 dark:text-blue-300',
                         };
                         $walletDisplay = $tx->payments->isNotEmpty()
                             ? $tx->payments->map(fn ($p) => ($p->wallet?->name ?? '-').' Rp '.number_format($p->amount, 0, ',', '.'))->implode(' + ')
@@ -158,8 +172,8 @@
                                 <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase {{ $tx->scope === 'konter' ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300' : 'bg-slate-500/15 text-slate-700 dark:text-slate-300' }}">
                                     {{ $tx->scope }}
                                 </span>
-                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold {{ $tx->type === 'adjustment' ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-blue-500/10 text-blue-700 dark:text-blue-300' }}">
-                                    {{ $tx->type === 'adjustment' ? 'Penyesuaian Saldo' : ($tx->category?->name ?? 'Tanpa Kategori') }}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold {{ $typeBadgeClass }}">
+                                    {{ $typeBadgeLabel }}
                                 </span>
                             </div>
                         </td>
@@ -185,7 +199,7 @@
                         </td>
                         <td>
                             <div class="flex items-center gap-1.5">
-                                @if ($tx->type !== 'adjustment')
+                                @if (! in_array($tx->type, ['adjustment', 'debt_payment'], true))
                                     <button
                                         type="button"
                                         data-edit-tx

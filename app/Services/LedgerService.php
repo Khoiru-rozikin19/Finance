@@ -99,8 +99,8 @@ class LedgerService
                 ->firstOrFail();
 
             // Revert old wallet balance effects
-            if ($lockedTx->type === 'adjustment') {
-                throw new InvalidArgumentException('Riwayat penyesuaian saldo tidak dapat diubah menjadi transaksi biasa. Hapus lalu lakukan opname ulang jika perlu.');
+            if (in_array($lockedTx->type, ['adjustment', 'debt_payment'], true)) {
+                throw new InvalidArgumentException('Riwayat penyesuaian saldo atau pelunasan hutang tidak dapat diubah menjadi transaksi biasa.');
             }
             $this->applyWalletDelta($lockedTx, -1);
 
@@ -198,6 +198,27 @@ class LedgerService
                 ->with(['payments'])
                 ->lockForUpdate()
                 ->firstOrFail();
+
+            if ($lockedTx->type === 'debt_payment') {
+                $linkedPayments = \App\Models\DebtPayment::where('transaction_id', $lockedTx->id)
+                    ->lockForUpdate()
+                    ->get();
+
+                foreach ($linkedPayments as $dp) {
+                    $lockedDebt = Debt::whereKey($dp->debt_id)->lockForUpdate()->first();
+                    if ($lockedDebt) {
+                        $newPaid = max(0, (int) $lockedDebt->paid_amount - (int) $dp->amount);
+                        $newRemaining = max(0, (int) $lockedDebt->total_amount - $newPaid);
+                        $newStatus = $newRemaining === 0 ? 'paid' : ($newPaid > 0 ? 'partial' : 'unpaid');
+                        $lockedDebt->update([
+                            'paid_amount' => $newPaid,
+                            'remaining_amount' => $newRemaining,
+                            'status' => $newStatus,
+                        ]);
+                    }
+                    $dp->delete();
+                }
+            }
 
             $this->applyWalletDelta($lockedTx, -1);
             $lockedTx->delete();
@@ -398,7 +419,7 @@ class LedgerService
                 // Cost > 0 reduces modal wallet; Cost < 0 (cashback PPOB) credits modal wallet.
                 $targetWallet->decrement('balance', $direction * $costAmount);
             }
-        } elseif ($tx->type === 'adjustment') {
+        } elseif (in_array($tx->type, ['adjustment', 'debt_payment'], true)) {
             if ($mainWallet) {
                 $delta = (int) ($tx->balance_delta ?? 0);
                 if ($delta !== 0) {

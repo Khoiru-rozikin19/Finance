@@ -206,14 +206,15 @@ class AiDatabaseToolsService
             ],
             [
                 'name' => 'record_debt_payment',
-                'description' => 'Catat pembayaran/cicilan hutang oleh pelanggan atau ke pihak lain secara FIFO dan tambahkan ke saldo dompet tujuan.',
+                'description' => 'Catat pembayaran/pelunasan baik piutang pelanggan (receivable -> menambah saldo dompet tujuan) MAUPUN hutang/titipan kita ke orang lain (payable -> memotong saldo dompet pembayar seperti OK/Order Kuota, Cash, DANA). WAJIB pakai tool ini (bukan delete_debt) untuk setiap pelunasan atau cicilan.',
                 'parameters' => [
                     'type' => 'OBJECT',
                     'properties' => [
-                        'debtor_name' => ['type' => 'STRING', 'description' => 'Nama orang yang membayar hutang (misal Dimas).'],
+                        'debtor_name' => ['type' => 'STRING', 'description' => 'Nama orang/pelanggan (misal Dimas atau Mbak Maryam).'],
                         'amount' => ['type' => 'INTEGER', 'description' => 'Nominal pembayaran dalam rupiah.'],
-                        'wallet_name' => ['type' => 'STRING', 'description' => 'WAJIB diisi dompet penerima uang bayar hutang (misal Cash, BCA, DANA). Jangan mengarang — jika user belum menyebut dompet, tanya dulu!'],
-                        'notes' => ['type' => 'STRING', 'description' => 'Catatan cicilan (opsional).'],
+                        'wallet_name' => ['type' => 'STRING', 'description' => 'WAJIB diisi dompet penerima (untuk piutang) atau dompet sumber pembayar (untuk hutang/titipan kita, misal OK, Order Kuota, Cash, DANA).'],
+                        'type' => ['type' => 'STRING', 'description' => 'Opsional: receivable atau payable jika perlu memperjelas.'],
+                        'notes' => ['type' => 'STRING', 'description' => 'Catatan cicilan/pelunasan (opsional).'],
                     ],
                     'required' => ['debtor_name', 'amount', 'wallet_name'],
                 ],
@@ -266,7 +267,7 @@ class AiDatabaseToolsService
             ],
             [
                 'name' => 'delete_debt',
-                'description' => 'Hapus 1 catatan hutang/piutang berdasarkan debt_id (untuk penghapusan massal gunakan reset_financial_data).',
+                'description' => 'HANYA untuk membatalkan/menghapus catatan hutang/piutang yang salah input berdasarkan debt_id. DILARANG KERAS dipakai untuk melunasi atau membayar hutang/titipan (gunakan record_debt_payment).',
                 'parameters' => [
                     'type' => 'OBJECT',
                     'properties' => [
@@ -518,7 +519,7 @@ class AiDatabaseToolsService
         }
 
         $type = (string) ($args['type'] ?? 'all');
-        if (in_array($type, ['sale', 'expense', 'income', 'transfer', 'adjustment'], true)) {
+        if (in_array($type, ['sale', 'expense', 'income', 'transfer', 'adjustment', 'debt_payment'], true)) {
             $query->where('type', $type);
         }
 
@@ -963,7 +964,7 @@ class AiDatabaseToolsService
     {
         $walletName = trim((string) ($args['wallet_name'] ?? ''));
         if ($walletName === '') {
-            return ['ok' => false, 'error' => 'Dompet penerima pembayaran belum disebutkan. Tanya user dulu uang pembayaran ini masuk ke dompet mana (misal Cash, DANA, atau BCA).'];
+            return ['ok' => false, 'error' => 'Dompet penerima/pembayar belum disebutkan. Tanya user dulu memakai dompet mana (misal Cash, OK/Order Kuota, DANA, atau BCA).'];
         }
 
         $wallet = $this->findWalletByNameOrAlias($user, $walletName);
@@ -971,13 +972,24 @@ class AiDatabaseToolsService
             return ['ok' => false, 'error' => 'Dompet "'.$walletName.'" tidak ditemukan.'];
         }
 
+        $debtType = in_array($args['type'] ?? '', ['receivable', 'payable'], true)
+            ? (string) $args['type']
+            : null;
+
         $res = $this->debts->recordPaymentByName(
             user: $user,
             debtorQuery: (string) ($args['debtor_name'] ?? ''),
             amount: (int) ($args['amount'] ?? 0),
             wallet: $wallet,
+            type: $debtType,
             notes: $args['notes'] ?? null,
+            source: 'wa_ai',
+            rawMessage: null,
         );
+
+        if (! empty($res['transaction_id'])) {
+            $this->touchedTransactionIds[] = (int) $res['transaction_id'];
+        }
 
         return ['ok' => true] + $res + [
             'wallet_balance_after' => $wallet->fresh()?->balance,

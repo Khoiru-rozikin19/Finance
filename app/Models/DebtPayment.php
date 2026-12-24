@@ -11,6 +11,7 @@ class DebtPayment extends Model
         'debt_id',
         'user_id',
         'wallet_id',
+        'transaction_id',
         'amount',
         'notes',
         'paid_at',
@@ -37,5 +38,10 @@ class DebtPayment extends Model
     public function wallet(): BelongsTo
     {
         return $this->belongsTo(Wallet::class);
+    }
+
+    public function transaction(): BelongsTo
+    {
+        return $this->belongsTo(Transaction::class);
     }
 }

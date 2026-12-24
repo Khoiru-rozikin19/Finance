@@ -415,4 +415,85 @@ class StageThreeWhatsappTest extends TestCase
         $this->assertSame($startDana + 250000, $aiAdj['new_balance']);
         $this->assertFalse($aiAdj['counted_as_income_or_expense']);
     }
+
+    public function test_payable_settlement_with_comma_cuts_specified_wallet_and_records_ledger_transaction(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $user->whatsappSetting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
+
+        $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
+        $server = Wallet::where('user_id', $user->id)->where('is_server_balance', true)->firstOrFail();
+        $server->update(['aliases' => ['ok', 'server']]);
+
+        $startCash = $cash->balance;
+        $startServer = $server->balance;
+
+        // 1. Mbak Maryam titip 69k cash (payable +69.000 Cash)
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'Mbak Maryam titip 69k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $cash->refresh();
+        $this->assertSame($startCash + 69000, $cash->balance);
+
+        // 2. Settle payable using comma + server alias: "Mbak Maryam lunas, Ok"
+        $resPay = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'Mbak Maryam lunas, Ok',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $cash->refresh();
+        $server->refresh();
+
+        // Cash MUST remain untouched (+69k from initial deposit); OK server wallet MUST be deducted -69k
+        $this->assertSame($startCash + 69000, $cash->balance);
+        $this->assertSame($startServer - 69000, $server->balance);
+
+        // Verify a debt_payment transaction is logged in Riwayat Transaksi
+        $txId = $resPay->json('transaction_id');
+        $this->assertNotNull($txId);
+        $tx = Transaction::findOrFail($txId);
+        $this->assertSame('debt_payment', $tx->type);
+        $this->assertSame($server->id, $tx->wallet_id);
+        $this->assertSame(-69000, $tx->balance_delta);
+        $this->assertSame(69000, $tx->amount);
+        $this->assertStringContainsString('Bayar Hutang/Titipan: Mbak Maryam', $tx->title);
+
+        $this->actingAs($user)
+            ->get('/transactions')
+            ->assertOk()
+            ->assertSee('Bayar Hutang/Titipan: Mbak Maryam');
+
+        // 3. Deleting the debt_payment transaction reverts wallet balance & restores Debt back to unpaid
+        app(\App\Services\LedgerService::class)->deleteTransaction($user, $tx);
+        $server->refresh();
+        $this->assertSame($startServer, $server->balance);
+
+        $debt = \App\Models\Debt::where('user_id', $user->id)->where('debtor_name', 'Mbak Maryam')->firstOrFail();
+        $this->assertSame('unpaid', $debt->status);
+        $this->assertSame(69000, $debt->remaining_amount);
+
+        // 4. AI Database Tool record_debt_payment also handles payable cleanly without needing type arg
+        $tools = app(\App\Services\AiDatabaseToolsService::class);
+        $aiPay = $tools->execute($user, 'record_debt_payment', [
+            'debtor_name' => 'Mbak Maryam',
+            'amount' => 69000,
+            'wallet_name' => 'ok',
+        ], allowWrites: true);
+        $this->assertTrue($aiPay['ok']);
+        $this->assertSame('payable', $aiPay['type']);
+        $server->refresh();
+        $this->assertSame($startServer - 69000, $server->balance);
+        $this->assertSame('paid', $debt->fresh()->status);
+    }
 }

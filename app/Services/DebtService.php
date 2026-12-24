@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Debt;
 use App\Models\DebtPayment;
+use App\Models\Transaction;
 use App\Models\User;
 use App\Models\Wallet;
 use Carbon\CarbonImmutable;
@@ -118,6 +119,7 @@ class DebtService
      *     remaining_after: int,
      *     settled_debts: int,
      *     wallet_name: ?string,
+     *     transaction_id: ?int,
      * }
      */
     public function recordPaymentByName(
@@ -125,8 +127,10 @@ class DebtService
         string $debtorQuery,
         int $amount,
         ?Wallet $wallet = null,
-        ?string $type = 'receivable',
+        ?string $type = null,
         ?string $notes = null,
+        string $source = 'web',
+        ?string $rawMessage = null,
     ): array {
         if ($amount <= 0) {
             throw new InvalidArgumentException('Nominal pembayaran hutang harus lebih dari Rp 0.');
@@ -137,8 +141,9 @@ class DebtService
             throw new InvalidArgumentException('Nama orang yang membayar hutang tidak boleh kosong.');
         }
 
-        return DB::transaction(function () use ($user, $normalized, $debtorQuery, $amount, $wallet, $type, $notes): array {
+        return DB::transaction(function () use ($user, $normalized, $debtorQuery, $amount, $wallet, $type, $notes, $source, $rawMessage): array {
             $query = Debt::where('user_id', $user->id)
+                ->with('transaction')
                 ->whereIn('status', ['unpaid', 'partial'])
                 ->where('remaining_amount', '>', 0);
 
@@ -173,11 +178,16 @@ class DebtService
                 throw new InvalidArgumentException("Nama \"{$debtorQuery}\" cocok dengan beberapa kontak ({$candidates}). Tuliskan nama lengkap.");
             }
 
+            $distinctTypes = $debts->pluck('type')->unique();
+            $displayName = $debts->first()->debtor_name;
+            if ($distinctTypes->count() > 1) {
+                throw new InvalidArgumentException("Kontak \"{$displayName}\" memiliki piutang pelanggan dan hutang/titipan kita sekaligus. Sebutkan jenis yang ingin dilunasi.");
+            }
+
             $totalRemaining = (int) $debts->sum('remaining_amount');
             if ($amount > $totalRemaining) {
-                $display = $debts->first()->debtor_name;
                 throw new InvalidArgumentException(
-                    "Nominal pembayaran Rp ".number_format($amount, 0, ',', '.')." melebihi sisa hutang {$display} (Rp ".number_format($totalRemaining, 0, ',', '.').').'
+                    "Nominal pembayaran Rp ".number_format($amount, 0, ',', '.')." melebihi sisa hutang {$displayName} (Rp ".number_format($totalRemaining, 0, ',', '.').').'
                 );
             }
 
@@ -188,10 +198,25 @@ class DebtService
                     ->findOrFail($wallet->id);
             }
 
+            $debtType = $debts->first()->type;
+            $paidAt = CarbonImmutable::now();
+            $firstDebt = $debts->first();
+
+            $ledgerTx = $this->createPaymentLedgerTransaction(
+                $user,
+                $displayName,
+                $debtType,
+                $amount,
+                $lockedWallet,
+                $firstDebt,
+                $paidAt,
+                $notes,
+                $source,
+                $rawMessage
+            );
+
             $toAllocate = $amount;
             $settledCount = 0;
-            $debtType = $debts->first()->type;
-            $displayName = $debts->first()->debtor_name;
 
             foreach ($debts as $debt) {
                 if ($toAllocate <= 0) {
@@ -213,9 +238,10 @@ class DebtService
                     'debt_id' => $debt->id,
                     'user_id' => $user->id,
                     'wallet_id' => $lockedWallet?->id,
+                    'transaction_id' => $ledgerTx?->id,
                     'amount' => $apply,
                     'notes' => $notes,
-                    'paid_at' => CarbonImmutable::now(),
+                    'paid_at' => $paidAt,
                 ]);
 
                 if ($newRemaining === 0) {
@@ -240,6 +266,7 @@ class DebtService
                 'remaining_after' => $totalRemaining - $amount,
                 'settled_debts' => $settledCount,
                 'wallet_name' => $lockedWallet?->name,
+                'transaction_id' => $ledgerTx?->id,
             ];
         });
     }
@@ -258,12 +285,26 @@ class DebtService
         }
 
         return DB::transaction(function () use ($user, $debt, $amount, $wallet, $notes): Debt {
-            $lockedDebt = Debt::whereKey($debt->id)->lockForUpdate()->firstOrFail();
+            $lockedDebt = Debt::whereKey($debt->id)->with('transaction')->lockForUpdate()->firstOrFail();
 
             $lockedWallet = null;
             if ($wallet !== null) {
                 $lockedWallet = Wallet::where('user_id', $user->id)->lockForUpdate()->findOrFail($wallet->id);
             }
+
+            $paidAt = CarbonImmutable::now();
+            $ledgerTx = $this->createPaymentLedgerTransaction(
+                $user,
+                $lockedDebt->debtor_name,
+                $lockedDebt->type,
+                $amount,
+                $lockedWallet,
+                $lockedDebt,
+                $paidAt,
+                $notes,
+                'web',
+                null
+            );
 
             $newPaid = (int) $lockedDebt->paid_amount + $amount;
             $newRemaining = max(0, (int) $lockedDebt->total_amount - $newPaid);
@@ -279,9 +320,10 @@ class DebtService
                 'debt_id' => $lockedDebt->id,
                 'user_id' => $user->id,
                 'wallet_id' => $lockedWallet?->id,
+                'transaction_id' => $ledgerTx?->id,
                 'amount' => $amount,
                 'notes' => $notes,
-                'paid_at' => CarbonImmutable::now(),
+                'paid_at' => $paidAt,
             ]);
 
             if ($lockedWallet !== null) {
@@ -294,5 +336,45 @@ class DebtService
 
             return $lockedDebt->fresh('payments.wallet') ?? $lockedDebt;
         });
+    }
+
+    private function createPaymentLedgerTransaction(
+        User $user,
+        string $debtorName,
+        string $debtType,
+        int $amount,
+        ?Wallet $wallet,
+        Debt $sampleDebt,
+        CarbonImmutable $paidAt,
+        ?string $notes,
+        string $source,
+        ?string $rawMessage,
+    ): ?Transaction {
+        if ($wallet === null) {
+            return null;
+        }
+
+        $isPayable = $debtType === 'payable';
+        $scope = ($sampleDebt->transaction?->scope === 'konter' || $wallet->is_server_balance)
+            ? 'konter'
+            : ($isPayable ? 'pribadi' : 'konter');
+
+        return Transaction::create([
+            'user_id' => $user->id,
+            'scope' => $scope,
+            'type' => 'debt_payment',
+            'wallet_id' => $wallet->id,
+            'target_wallet_id' => null,
+            'category_id' => null,
+            'title' => ($isPayable ? 'Bayar Hutang/Titipan: ' : 'Pelunasan Piutang: ').$debtorName,
+            'amount' => $amount,
+            'cost_amount' => 0,
+            'debt_amount' => 0,
+            'balance_delta' => $isPayable ? -$amount : $amount,
+            'source' => $source,
+            'raw_message' => $rawMessage,
+            'notes' => $notes,
+            'transacted_at' => $paidAt,
+        ]);
     }
 }
