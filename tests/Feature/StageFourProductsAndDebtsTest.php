@@ -1132,6 +1132,17 @@ TXT;
             'remaining_amount' => 8000,
         ]);
 
+        // Bare thousand on DP without 'k' ("kasbon nopa cfc dp 10") -> DP 10,000 defaults to Cash!
+        $cashBeforeNopa = $cash->fresh()->balance;
+        $rKbBareDp = $bot->handleIncomingMessage($user, '628111111111', 'kasbon nopa cfc dp 10');
+        $this->assertSame('processed', $rKbBareDp['status']);
+        $this->assertSame($cashBeforeNopa + 10000, $cash->fresh()->balance);
+        $this->assertDatabaseHas('debts', [
+            'user_id' => $user->id,
+            'debtor_name' => 'Nopa',
+            'remaining_amount' => 8000,
+        ]);
+
         // Confirm zero AI HTTP requests were made during all fast-path calls
         Http::assertNothingSent();
 

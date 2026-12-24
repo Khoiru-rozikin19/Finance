@@ -1824,7 +1824,7 @@ class WhatsappBotService
                 $dpAmount = 0;
                 $dpWalletId = null;
                 if (! empty($m[5])) {
-                    $dpParsed = $this->parseFastAmount($m[5], allowBareHundreds: false);
+                    $dpParsed = $this->parseShortThousandAmount($m[5]);
                     if ($dpParsed === null || $dpParsed <= 0 || $dpParsed >= $sellPrice) {
                         return null;
                     }
@@ -1877,7 +1877,7 @@ class WhatsappBotService
             $dpAmount = 0;
             $dpWalletId = null;
             if (! empty($m[4])) {
-                $dpParsed = $this->parseFastAmount($m[4], allowBareHundreds: false);
+                $dpParsed = $this->parseShortThousandAmount($m[4]);
                 if ($dpParsed === null || $dpParsed <= 0 || $dpParsed >= $sellPrice) {
                     return null;
                 }
@@ -1949,7 +1949,7 @@ class WhatsappBotService
 
             $totalRemaining = (int) $openDebts->sum('remaining_amount');
             $payAmount = $debtPayMatch['amount_token'] !== null
-                ? $this->parseFastAmount($debtPayMatch['amount_token'], allowBareHundreds: false)
+                ? $this->parseShortThousandAmount($debtPayMatch['amount_token'])
                 : $totalRemaining;
 
             if ($payAmount === null || $payAmount <= 0 || $payAmount > $totalRemaining) {
@@ -1994,6 +1994,21 @@ class WhatsappBotService
                     ->orWhereRaw('LOWER(server_code) = ?', [$needle]);
             })
             ->first();
+    }
+
+    private function parseShortThousandAmount(string $raw): ?int
+    {
+        $val = $this->parseFastAmount($raw, allowBareHundreds: true);
+        if ($val === null) {
+            return null;
+        }
+
+        $hasSuffix = (bool) preg_match('/(k|rb|ribu|jt|juta)$/i', trim($raw));
+        if (! $hasSuffix && $val >= 1 && $val < 10) {
+            $val *= 1000;
+        }
+
+        return $val;
     }
 
     private function parseFastAmount(string $raw, bool $allowBareHundreds = true): ?int
