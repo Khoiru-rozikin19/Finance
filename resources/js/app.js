@@ -901,6 +901,86 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }, 4500);
     }
+
+    // 14. Interactive Cashflow Combo Chart Inspector & Series Focus Toggle
+    const cfChartRoot = document.querySelector('[data-cf-chart]');
+    if (cfChartRoot) {
+        let cfWeeks = [];
+        try {
+            cfWeeks = JSON.parse(cfChartRoot.dataset.cfWeeks || '[]');
+        } catch (_) {
+            cfWeeks = [];
+        }
+
+        const weekBtns = Array.from(cfChartRoot.querySelectorAll('[data-cf-week]'));
+        const labelEl = document.getElementById('cf-inspector-label');
+        const rangeEl = document.getElementById('cf-inspector-range');
+        const inEl = document.getElementById('cf-inspector-in');
+        const inSubEl = document.getElementById('cf-inspector-in-sub');
+        const outEl = document.getElementById('cf-inspector-out');
+        const outSubEl = document.getElementById('cf-inspector-out-sub');
+        const profitEl = document.getElementById('cf-inspector-profit');
+        const profitSubEl = document.getElementById('cf-inspector-profit-sub');
+        const debtEl = document.getElementById('cf-inspector-debt');
+        const debtSubEl = document.getElementById('cf-inspector-debt-sub');
+
+        const selectWeek = (idx) => {
+            const w = cfWeeks[idx];
+            if (!w) return;
+            weekBtns.forEach((b) => {
+                b.setAttribute('aria-pressed', Number(b.dataset.cfWeek) === idx ? 'true' : 'false');
+            });
+            if (labelEl) labelEl.textContent = w.label || '-';
+            if (rangeEl) rangeEl.textContent = w.range ? `(${w.range})` : '';
+            if (inEl) inEl.textContent = fmtRp(w.income);
+            if (inSubEl) {
+                inSubEl.textContent = (w.receivable_paid || 0) > 0
+                    ? `+Lunas piutang ${fmtRp(w.receivable_paid)}`
+                    : 'Tunai/dompet';
+            }
+            if (outEl) outEl.textContent = fmtRp(w.expense);
+            if (outSubEl) outSubEl.textContent = `Modal ${fmtRp(w.modal)}`;
+            if (profitEl) {
+                const pv = Number(w.profit || 0);
+                profitEl.textContent = `${pv >= 0 ? '+' : '-'}${fmtRp(Math.abs(pv))}`;
+            }
+            if (profitSubEl) {
+                profitSubEl.textContent = (w.pending_profit || 0) > 0
+                    ? `Tertahan +${fmtRp(w.pending_profit)}`
+                    : 'Laba bersih lunas';
+            }
+            if (debtEl) debtEl.textContent = fmtRp(w.debt);
+            if (debtSubEl) {
+                if ((w.debt_remaining || 0) > 0) {
+                    debtSubEl.textContent = `Sisa ${fmtRp(w.debt_remaining)}`;
+                } else {
+                    debtSubEl.textContent = (w.debt || 0) > 0 ? 'Sudah lunas' : 'Tidak ada kasbon';
+                }
+            }
+        };
+
+        weekBtns.forEach((btn) => {
+            const idx = Number(btn.dataset.cfWeek);
+            btn.addEventListener('pointerenter', () => selectWeek(idx), { signal });
+            btn.addEventListener('focus', () => selectWeek(idx), { signal });
+            btn.addEventListener('click', () => selectWeek(idx), { signal });
+        });
+
+        const modeBtns = Array.from(document.querySelectorAll('[data-cf-mode]'));
+        modeBtns.forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const mode = btn.dataset.cfMode || 'all';
+                cfChartRoot.dataset.cfActiveMode = mode;
+                modeBtns.forEach((b) => {
+                    const active = b === btn;
+                    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+                    b.className = active
+                        ? 'px-2.5 py-1 rounded-full cursor-pointer transition bg-[var(--surface-lowest)] text-[var(--on-surface)] shadow-xs'
+                        : 'px-2.5 py-1 rounded-full cursor-pointer transition text-muted';
+                });
+            }, { signal });
+        });
+    }
     };
 
     bindPageFeatures();

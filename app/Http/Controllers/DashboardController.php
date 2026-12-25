@@ -120,27 +120,110 @@ class DashboardController extends Controller
             })
             ->values();
 
-        // 4-week cashflow for current month from DB
+        // 4-week cashflow (Masuk Riil, Keluar Modal+Biaya, Laba Bersih, Hutang/Kasbon) for current month
         $monthTx = $user->transactions()
             ->where('transacted_at', '>=', $monthStart)
             ->when($scope !== 'all', fn ($q) => $q->where('scope', $scope))
+            ->with(['debt', 'debtPayments'])
             ->get();
+
+        $monthReceivablePayments = $scope === 'pribadi'
+            ? collect()
+            : $user->debtPayments()
+                ->where('paid_at', '>=', $monthStart)
+                ->whereNotNull('wallet_id')
+                ->whereHas('debt', fn ($q) => $q->where('type', 'receivable'))
+                ->with('debt.transaction')
+                ->get()
+                ->filter(function ($dp) use ($scope): bool {
+                    if ($scope === 'all') {
+                        return true;
+                    }
+                    $txScope = $dp->debt?->transaction?->scope;
+
+                    return $txScope === null || $txScope === $scope;
+                });
+
+        $monthReceivableDebts = $scope === 'pribadi'
+            ? collect()
+            : $user->debts()
+                ->where('type', 'receivable')
+                ->where(function ($q) use ($monthStart): void {
+                    $q->where('created_at', '>=', $monthStart)
+                        ->orWhereHas('transaction', fn ($tq) => $tq->where('transacted_at', '>=', $monthStart));
+                })
+                ->with('transaction')
+                ->get()
+                ->filter(function ($d) use ($scope, $monthStart): bool {
+                    $effectiveAt = $d->transaction?->transacted_at ?? $d->created_at;
+                    if (! $effectiveAt || $effectiveAt->lt($monthStart)) {
+                        return false;
+                    }
+                    if ($scope === 'all') {
+                        return true;
+                    }
+
+                    return $d->transaction === null || $d->transaction->scope === $scope;
+                });
 
         $cashflow = [];
         for ($w = 1; $w <= 4; $w++) {
             $dayMin = ($w - 1) * 7 + 1;
             $dayMax = $w === 4 ? 31 : $w * 7;
 
-            $weekItems = $monthTx->filter(function (Transaction $t) use ($dayMin, $dayMax) {
+            $weekItems = $monthTx->filter(function (Transaction $t) use ($dayMin, $dayMax): bool {
                 $day = $t->transacted_at->day;
 
                 return $day >= $dayMin && $day <= $dayMax;
             });
 
+            $weekReceivablePaid = (int) $monthReceivablePayments->filter(function ($dp) use ($dayMin, $dayMax): bool {
+                $day = ($dp->paid_at ?? $dp->created_at)->day;
+
+                return $day >= $dayMin && $day <= $dayMax;
+            })->sum('amount');
+
+            $weekDebts = $monthReceivableDebts->filter(function ($d) use ($dayMin, $dayMax): bool {
+                $day = ($d->transaction?->transacted_at ?? $d->created_at)->day;
+
+                return $day >= $dayMin && $day <= $dayMax;
+            });
+
+            $directIncome = (int) $weekItems->where('type', 'income')->sum('amount');
+            $directSaleCash = (int) $weekItems->where('type', 'sale')->sum(function (Transaction $t): int {
+                $titipanPaid = (int) $t->debtPayments->sum('amount');
+
+                return max(0, $t->amount - $t->debt_amount - $titipanPaid);
+            });
+            $weekIncome = $directIncome + $directSaleCash + $weekReceivablePaid;
+
+            $weekModal = (int) $weekItems->where('type', 'sale')->sum('cost_amount');
+            $weekOpExpense = (int) $weekItems->where('type', 'expense')->sum('amount');
+            $weekExpense = $weekModal + $weekOpExpense;
+
+            if ($scope === 'pribadi') {
+                $weekProfit = $weekIncome - $weekExpense;
+                $weekPendingProfit = 0;
+            } else {
+                $saleProfit = (int) $weekItems->where('type', 'sale')->sum(fn (Transaction $t) => $t->realizedProfitAmount());
+                $konterIn = (int) $weekItems->where('scope', 'konter')->where('type', 'income')->sum('amount');
+                $konterOut = (int) $weekItems->where('scope', 'konter')->where('type', 'expense')->sum('amount');
+                $weekProfit = $saleProfit + $konterIn - $konterOut;
+                $weekPendingProfit = (int) $weekItems->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
+            }
+
             $cashflow[] = [
                 'label' => "Minggu {$w}",
-                'income' => (int) $weekItems->whereIn('type', ['income', 'sale'])->sum('amount'),
-                'expense' => (int) $weekItems->where('type', 'expense')->sum('amount'),
+                'range' => $w === 4 ? 'Tgl 22–akhir' : "Tgl {$dayMin}–{$dayMax}",
+                'income' => $weekIncome,
+                'expense' => $weekExpense,
+                'modal' => $weekModal,
+                'op_expense' => $weekOpExpense,
+                'receivable_paid' => $weekReceivablePaid,
+                'profit' => $weekProfit,
+                'pending_profit' => $weekPendingProfit,
+                'debt' => (int) $weekDebts->sum('total_amount'),
+                'debt_remaining' => (int) $weekDebts->sum('remaining_amount'),
             ];
         }
 

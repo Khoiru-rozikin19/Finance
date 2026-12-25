@@ -996,6 +996,55 @@ dialog.drawer-dialog {
     overflow: hidden;
 }
 
+/* Premium Cashflow Combo Chart */
+.cf-chart-shell {
+    position: relative;
+    border: 1px solid var(--outline-variant);
+    border-radius: 1.125rem;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--surface-low) 65%, transparent) 0%, var(--surface-lowest) 100%);
+    padding: 0.875rem 0.75rem 0.5rem;
+}
+
+.cf-svg-stage {
+    position: relative;
+    width: 100%;
+}
+
+.cf-week-overlay {
+    position: absolute;
+    inset-block: 0.35rem 1.85rem;
+    inset-inline: 7.5% 7.5%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.35rem;
+    pointer-events: auto;
+}
+
+.cf-week-hit {
+    position: relative;
+    border: 1px solid transparent;
+    border-radius: 0.875rem;
+    background: transparent;
+    cursor: pointer;
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.cf-week-hit:hover,
+.cf-week-hit:focus-visible,
+.cf-week-hit[aria-pressed="true"] {
+    background-color: color-mix(in srgb, var(--primary) 7%, transparent);
+    border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+}
+
+.cf-chart-shell[data-cf-active-mode="profit-debt"] .cf-bars-layer {
+    opacity: 0.14;
+    transition: opacity 220ms ease;
+}
+
+.cf-bars-layer {
+    transition: opacity 220ms ease;
+}
+
 .dash-wallet-fill {
     block-size: 100%;
     border-radius: 9999px;

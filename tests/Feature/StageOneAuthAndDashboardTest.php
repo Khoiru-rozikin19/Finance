@@ -139,4 +139,31 @@ class StageOneAuthAndDashboardTest extends TestCase
         $user->refresh();
         $this->assertTrue(Hash::check('newsecurepass99', $user->password));
     }
+
+    public function test_dashboard_cashflow_chart_computes_real_inflow_outflow_profit_and_debts(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+
+        $res = $this->actingAs($user)
+            ->get('/?scope=konter&period=month')
+            ->assertStatus(200)
+            ->assertSee('Arus Kas Bulan Ini')
+            ->assertSee('4 Metrik Mingguan')
+            ->assertSee('Fokus Laba &amp; Hutang', false)
+            ->assertSee('Masuk Bulan Ini')
+            ->assertSee('Keluar Bulan Ini')
+            ->assertSee('Laba Bulan Ini')
+            ->assertSee('Hutang Bulan Ini');
+
+        $cashflow = $res->viewData('cashflow');
+        $this->assertCount(4, $cashflow);
+        foreach ($cashflow as $week) {
+            $this->assertArrayHasKey('income', $week);
+            $this->assertArrayHasKey('expense', $week);
+            $this->assertArrayHasKey('modal', $week);
+            $this->assertArrayHasKey('profit', $week);
+            $this->assertArrayHasKey('debt', $week);
+        }
+    }
 }

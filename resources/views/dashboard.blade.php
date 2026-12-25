@@ -18,8 +18,39 @@
 
     $cashflowInTotal = array_sum(array_column($cashflow, 'income'));
     $cashflowOutTotal = array_sum(array_column($cashflow, 'expense'));
+    $cashflowProfitTotal = array_sum(array_column($cashflow, 'profit'));
+    $cashflowPendingProfitTotal = array_sum(array_column($cashflow, 'pending_profit'));
+    $cashflowDebtTotal = array_sum(array_column($cashflow, 'debt'));
+    $cashflowDebtRemainingTotal = array_sum(array_column($cashflow, 'debt_remaining'));
     $cashflowNetTotal = $cashflowInTotal - $cashflowOutTotal;
-    $maxVal = max(1, ...array_map(fn ($c) => max($c['income'], $c['expense']), $cashflow));
+
+    $cfBarMax = max(1, ...array_map(fn ($c) => max($c['income'], $c['expense']), $cashflow));
+    $cfLineMax = max(1, ...array_map(fn ($c) => max($c['profit'], $c['debt']), $cashflow));
+    $cfLineMin = min(0, ...array_map(fn ($c) => $c['profit'], $cashflow));
+    $cfLineSpan = max(1, $cfLineMax - $cfLineMin);
+
+    $defaultWeekIdx = min(3, max(0, (int) floor((now()->day - 1) / 7)));
+    $defaultWeek = $cashflow[$defaultWeekIdx] ?? $cashflow[0];
+
+    $fmtShortRp = function (int $val): string {
+        if ($val === 0) {
+            return 'Rp 0';
+        }
+        $prefix = $val < 0 ? '-Rp ' : 'Rp ';
+        $abs = abs($val);
+        if ($abs >= 1_000_000) {
+            $num = $abs / 1_000_000;
+            $dec = ($abs % 1_000_000) === 0 ? 0 : 1;
+
+            return $prefix.number_format($num, $dec, ',', '.').'jt';
+        }
+        if ($abs >= 1_000) {
+            return $prefix.number_format((int) round($abs / 1_000), 0, ',', '.').'rb';
+        }
+
+        return $prefix.number_format($abs, 0, ',', '.');
+    };
+
     $totalWalletPositive = max(1, (int) $wallets->where('balance', '>', 0)->sum('balance'));
     $waConnected = ($waSetting?->connection_status === 'connected');
 @endphp
@@ -211,49 +242,261 @@
 
     <!-- Main Financial Picture: Cashflow Chart (7) + Wallets Distribution (5) -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <section class="m3-tonal-card lg:col-span-7 flex flex-col justify-between gap-4" aria-labelledby="cashflow-heading">
-            <header class="flex flex-wrap items-start justify-between gap-3">
+        <section class="m3-tonal-card lg:col-span-7 flex flex-col justify-between gap-3.5" aria-labelledby="cashflow-heading">
+            @php
+                $svgW = 640;
+                $xStart = 56;
+                $xEnd = 584;
+                $colW = ($xEnd - $xStart) / 4; // 132
+                $yTop = 16;
+                $yBottom = 186;
+                $plotH = $yBottom - $yTop; // 170
+                $yZeroLine = $yBottom - (($cfLineMin < 0 ? (0 - $cfLineMin) / $cfLineSpan : 0) * $plotH);
+
+                $profitPts = [];
+                $debtPts = [];
+                foreach ($cashflow as $idx => $wk) {
+                    $cx = round($xStart + ($idx + 0.5) * $colW, 1);
+                    $py = round($yBottom - ((($wk['profit'] - $cfLineMin) / $cfLineSpan) * $plotH), 1);
+                    $dy = round($yBottom - ((($wk['debt'] - $cfLineMin) / $cfLineSpan) * $plotH), 1);
+                    $profitPts[] = [$cx, $py];
+                    $debtPts[] = [$cx, $dy];
+                }
+
+                $buildSmoothPath = function (array $pts): string {
+                    if ($pts === []) {
+                        return '';
+                    }
+                    $d = "M {$pts[0][0]},{$pts[0][1]}";
+                    for ($i = 0; $i < count($pts) - 1; $i++) {
+                        [$x0, $y0] = $pts[$i];
+                        [$x1, $y1] = $pts[$i + 1];
+                        $dx = round(($x1 - $x0) * 0.42, 1);
+                        $d .= " C ".($x0 + $dx).",{$y0} ".($x1 - $dx).",{$y1} {$x1},{$y1}";
+                    }
+
+                    return $d;
+                };
+
+                $profitCurvePath = $buildSmoothPath($profitPts);
+                $profitAreaPath = $profitCurvePath
+                    .' L '.$profitPts[count($profitPts) - 1][0].','.round($yZeroLine, 1)
+                    .' L '.$profitPts[0][0].','.round($yZeroLine, 1).' Z';
+                $debtCurvePath = $buildSmoothPath($debtPts);
+
+                $roundedTopBarPath = function (float $x, float $y, float $w, float $bottom, float $r = 5.0): string {
+                    $h = max(0.0, $bottom - $y);
+                    $rad = min($r, $w / 2, $h);
+                    if ($h <= 0.1) {
+                        return '';
+                    }
+                    $yBody = $y + $rad;
+
+                    return "M {$x},{$bottom} L {$x},{$yBody} Q {$x},{$y} ".($x + $rad).",{$y} L ".($x + $w - $rad).",{$y} Q ".($x + $w).",{$y} ".($x + $w).",{$yBody} L ".($x + $w).",{$bottom} Z";
+                };
+            @endphp
+
+            <header class="flex flex-wrap items-start justify-between gap-2.5">
                 <div>
-                    <h2 id="cashflow-heading" class="text-[15.75px] font-bold">Arus Kas Bulan Ini</h2>
-                    <p class="text-[11.5px] text-muted">
-                        Perbandingan mingguan ruang {{ ucfirst($scope) }} · Selisih kas:
-                        <strong class="font-mono-num {{ $cashflowNetTotal >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400' }}">
-                            {{ $cashflowNetTotal >= 0 ? '+' : '-' }}Rp {{ number_format(abs($cashflowNetTotal), 0, ',', '.') }}
-                        </strong>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h2 id="cashflow-heading" class="text-[15.75px] font-bold">Arus Kas Bulan Ini</h2>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300">
+                            4 Metrik Mingguan
+                        </span>
+                    </div>
+                    <p class="text-[11.5px] text-muted mt-0.5">
+                        Kas riil masuk vs keluar (modal + biaya), tren laba, &amp; hutang/kasbon ({{ ucfirst($scope) }})
                     </p>
                 </div>
-                <div class="flex items-center gap-3.5 text-xs font-medium">
-                    <span class="inline-flex items-center gap-1.5">
-                        <span class="w-2.5 h-2.5 rounded-sm bg-blue-600" aria-hidden="true"></span> Masuk / Omzet
-                    </span>
-                    <span class="inline-flex items-center gap-1.5">
-                        <span class="w-2.5 h-2.5 rounded-sm bg-rose-500" aria-hidden="true"></span> Keluar
-                    </span>
+
+                <div class="flex items-center gap-1 p-0.5 rounded-full border border-[var(--outline-variant)] bg-[var(--surface-high)] text-[11px] font-semibold" role="group" aria-label="Mode tampilan grafik">
+                    <button type="button" data-cf-mode="all" aria-pressed="true" class="px-2.5 py-1 rounded-full cursor-pointer transition bg-[var(--surface-lowest)] text-[var(--on-surface)] shadow-xs">
+                        Semua Seri
+                    </button>
+                    <button type="button" data-cf-mode="profit-debt" aria-pressed="false" class="px-2.5 py-1 rounded-full cursor-pointer transition text-muted">
+                        Fokus Laba &amp; Hutang
+                    </button>
                 </div>
             </header>
 
-            <figure class="space-y-3">
-                <div class="dash-bar-stage grid grid-cols-4 gap-3 sm:gap-5 items-end h-52 pt-4 px-2 border-b border-[var(--outline-variant)]">
-                    @foreach ($cashflow as $week)
-                        @php
-                            $inPct = round(($week['income'] / $maxVal) * 100);
-                            $exPct = round(($week['expense'] / $maxVal) * 100);
-                        @endphp
-                        <div class="flex flex-col items-center gap-1.5 h-full justify-end">
-                            <span class="font-mono-num text-[10px] text-muted">
-                                {{ $week['income'] > 0 ? 'Rp '.number_format((int) round($week['income'] / 1000), 0, ',', '.').'rb' : '-' }}
-                            </span>
-                            <div class="flex items-end gap-1.5 sm:gap-2 w-full justify-center h-36">
-                                <div class="w-5 sm:w-7 bar-fill-income" style="block-size: {{ $week['income'] > 0 ? max(5, $inPct) : 2 }}%" title="Masuk {{ $week['label'] }}: Rp {{ number_format($week['income'], 0, ',', '.') }}"></div>
-                                <div class="w-5 sm:w-7 bar-fill-expense" style="block-size: {{ $week['expense'] > 0 ? max(5, $exPct) : 2 }}%" title="Keluar {{ $week['label'] }}: Rp {{ number_format($week['expense'], 0, ',', '.') }}"></div>
-                            </div>
-                            <span class="text-[11px] font-semibold text-muted pb-1.5">{{ $week['label'] }}</span>
-                        </div>
-                    @endforeach
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium">
+                <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="w-2.5 h-2.5 rounded-sm bg-emerald-500" aria-hidden="true"></span> Masuk Riil
+                    </span>
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="w-2.5 h-2.5 rounded-sm bg-rose-500" aria-hidden="true"></span> Keluar (Modal+Biaya)
+                    </span>
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="w-3 h-0.5 rounded-full bg-blue-600 inline-block" aria-hidden="true"></span> Laba
+                    </span>
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="w-3 h-0.5 rounded-full bg-amber-500 inline-block" aria-hidden="true"></span> Hutang/Kasbon
+                    </span>
                 </div>
-                <figcaption class="text-xs text-muted flex flex-wrap justify-between gap-2 pt-0.5">
-                    <span>Masuk bulan ini: <strong class="font-mono-num text-blue-700 dark:text-blue-300">Rp {{ number_format($cashflowInTotal, 0, ',', '.') }}</strong></span>
-                    <span>Keluar bulan ini: <strong class="font-mono-num text-rose-700 dark:text-rose-400">Rp {{ number_format($cashflowOutTotal, 0, ',', '.') }}</strong></span>
+            </div>
+
+            <figure
+                class="cf-chart-shell space-y-2.5"
+                data-cf-chart
+                data-cf-active-mode="all"
+                data-cf-weeks='@json($cashflow)'
+            >
+                <!-- Interactive Week Inspector Readout -->
+                <div class="rounded-xl border border-[var(--outline-variant)] px-3 py-2 flex flex-col gap-1.5" style="background-color: var(--surface-lowest);">
+                    <div class="flex items-center justify-between gap-2 text-[11px]">
+                        <div class="font-bold flex items-center gap-1.5">
+                            <span id="cf-inspector-label">{{ $defaultWeek['label'] }}</span>
+                            <span id="cf-inspector-range" class="font-normal text-muted">({{ $defaultWeek['range'] }})</span>
+                        </div>
+                        <span class="text-[10px] text-muted">Arahkan / ketuk minggu di grafik</span>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                        <div>
+                            <div class="text-muted text-[10px]">Masuk</div>
+                            <div id="cf-inspector-in" class="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($defaultWeek['income'], 0, ',', '.') }}</div>
+                            <div id="cf-inspector-in-sub" class="text-[9.5px] text-muted font-mono-num">
+                                @if (($defaultWeek['receivable_paid'] ?? 0) > 0)
+                                    +Lunas piutang Rp {{ number_format($defaultWeek['receivable_paid'], 0, ',', '.') }}
+                                @else
+                                    Tunai/dompet
+                                @endif
+                            </div>
+                        </div>
+                        <div>
+                            <div class="text-muted text-[10px]">Keluar</div>
+                            <div id="cf-inspector-out" class="font-mono-num font-bold text-rose-700 dark:text-rose-400">Rp {{ number_format($defaultWeek['expense'], 0, ',', '.') }}</div>
+                            <div id="cf-inspector-out-sub" class="text-[9.5px] text-muted font-mono-num">Modal Rp {{ number_format($defaultWeek['modal'], 0, ',', '.') }}</div>
+                        </div>
+                        <div>
+                            <div class="text-muted text-[10px]">Laba</div>
+                            <div id="cf-inspector-profit" class="font-mono-num font-bold text-blue-700 dark:text-blue-300">{{ $defaultWeek['profit'] >= 0 ? '+' : '-' }}Rp {{ number_format(abs($defaultWeek['profit']), 0, ',', '.') }}</div>
+                            <div id="cf-inspector-profit-sub" class="text-[9.5px] text-muted font-mono-num">
+                                @if (($defaultWeek['pending_profit'] ?? 0) > 0)
+                                    Tertahan +Rp {{ number_format($defaultWeek['pending_profit'], 0, ',', '.') }}
+                                @else
+                                    Laba bersih lunas
+                                @endif
+                            </div>
+                        </div>
+                        <div>
+                            <div class="text-muted text-[10px]">Hutang Baru</div>
+                            <div id="cf-inspector-debt" class="font-mono-num font-bold text-amber-700 dark:text-amber-300">Rp {{ number_format($defaultWeek['debt'], 0, ',', '.') }}</div>
+                            <div id="cf-inspector-debt-sub" class="text-[9.5px] text-muted font-mono-num">
+                                @if (($defaultWeek['debt_remaining'] ?? 0) > 0)
+                                    Sisa Rp {{ number_format($defaultWeek['debt_remaining'], 0, ',', '.') }}
+                                @else
+                                    {{ $defaultWeek['debt'] > 0 ? 'Sudah lunas' : 'Tidak ada kasbon' }}
+                                @endif
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dual-Axis SVG Combo Chart Stage -->
+                <div class="cf-svg-stage">
+                    <svg viewBox="0 0 640 218" class="w-full h-auto block select-none" role="img" aria-label="Grafik arus kas mingguan bulan ini">
+                        <defs>
+                            <linearGradient id="cfGradIn" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#10b981"/>
+                                <stop offset="100%" stop-color="#059669" stop-opacity="0.82"/>
+                            </linearGradient>
+                            <linearGradient id="cfGradOut" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#fb7185"/>
+                                <stop offset="100%" stop-color="#e11d48" stop-opacity="0.82"/>
+                            </linearGradient>
+                            <linearGradient id="cfGradProfitArea" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#2563eb" stop-opacity="0.22"/>
+                                <stop offset="100%" stop-color="#2563eb" stop-opacity="0.0"/>
+                            </linearGradient>
+                        </defs>
+
+                        <!-- Horizontal Gridlines + Left & Right Axis Labels -->
+                        @foreach ([0, 0.5, 1] as $tick)
+                            @php
+                                $gy = round($yBottom - ($tick * $plotH), 1);
+                                $leftVal = (int) round($cfBarMax * $tick);
+                                $rightVal = (int) round($cfLineMin + ($cfLineSpan * $tick));
+                            @endphp
+                            <line x1="{{ $xStart }}" y1="{{ $gy }}" x2="{{ $xEnd }}" y2="{{ $gy }}" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="{{ $tick === 0 ? 'none' : '4 4' }}"/>
+                            <text x="{{ $xStart - 6 }}" y="{{ $gy + 3 }}" text-anchor="end" font-size="9.5" fill="currentColor" fill-opacity="0.58" class="font-mono-num">{{ $fmtShortRp($leftVal) }}</text>
+                            <text x="{{ $xEnd + 6 }}" y="{{ $gy + 3 }}" text-anchor="start" font-size="9.5" fill="#2563eb" fill-opacity="0.78" class="font-mono-num">{{ $fmtShortRp($rightVal) }}</text>
+                        @endforeach
+
+                        <!-- Vertical Week Separators & Bar Pairs -->
+                        <g class="cf-bars-layer">
+                            @foreach ($cashflow as $idx => $wk)
+                                @php
+                                    $cx = $xStart + ($idx + 0.5) * $colW;
+                                    $inH = $wk['income'] > 0 ? max(6, ($wk['income'] / $cfBarMax) * $plotH) : 0;
+                                    $exH = $wk['expense'] > 0 ? max(6, ($wk['expense'] / $cfBarMax) * $plotH) : 0;
+                                    $inPath = $inH > 0 ? $roundedTopBarPath($cx - 23, $yBottom - $inH, 20, $yBottom) : '';
+                                    $exPath = $exH > 0 ? $roundedTopBarPath($cx + 3, $yBottom - $exH, 20, $yBottom) : '';
+                                @endphp
+                                @if ($inPath !== '')
+                                    <path d="{{ $inPath }}" fill="url(#cfGradIn)"/>
+                                @else
+                                    <rect x="{{ $cx - 23 }}" y="{{ $yBottom - 3 }}" width="20" height="3" rx="1.5" fill="#10b981" fill-opacity="0.22"/>
+                                @endif
+                                @if ($exPath !== '')
+                                    <path d="{{ $exPath }}" fill="url(#cfGradOut)"/>
+                                @else
+                                    <rect x="{{ $cx + 3 }}" y="{{ $yBottom - 3 }}" width="20" height="3" rx="1.5" fill="#f43f5e" fill-opacity="0.22"/>
+                                @endif
+                            @endforeach
+                        </g>
+
+                        <!-- Laba Area & Trend Curve + Hutang Trend Curve -->
+                        <path d="{{ $profitAreaPath }}" fill="url(#cfGradProfitArea)"/>
+                        <path d="{{ $debtCurvePath }}" fill="none" stroke="#f59e0b" stroke-width="2.25" stroke-dasharray="5 4" stroke-linecap="round"/>
+                        <path d="{{ $profitCurvePath }}" fill="none" stroke="#2563eb" stroke-width="2.75" stroke-linecap="round"/>
+
+                        <!-- Data Nodes & X-Axis Labels -->
+                        @foreach ($cashflow as $idx => $wk)
+                            @php
+                                [$px, $py] = $profitPts[$idx];
+                                [$dx, $dy] = $debtPts[$idx];
+                            @endphp
+                            <circle cx="{{ $dx }}" cy="{{ $dy }}" r="4.5" fill="#f59e0b" stroke="#ffffff" stroke-width="1.75"/>
+                            <circle cx="{{ $px }}" cy="{{ $py }}" r="5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+                            <text x="{{ $px }}" y="206" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor" fill-opacity="0.72">{{ $wk['label'] }}</text>
+                        @endforeach
+                    </svg>
+
+                    <!-- Accessible Interactive Column Hit Targets -->
+                    <div class="cf-week-overlay" role="group" aria-label="Pilih minggu pada grafik">
+                        @foreach ($cashflow as $idx => $wk)
+                            <button
+                                type="button"
+                                class="cf-week-hit"
+                                data-cf-week="{{ $idx }}"
+                                aria-pressed="{{ $idx === $defaultWeekIdx ? 'true' : 'false' }}"
+                                aria-label="Lihat detail {{ $wk['label'] }} ({{ $wk['range'] }})"
+                            ></button>
+                        @endforeach
+                    </div>
+                </div>
+
+                <!-- Monthly 4-Metric Summary Strip -->
+                <figcaption class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                    <div class="rounded-xl px-2.5 py-2 border border-emerald-500/20 bg-emerald-500/5">
+                        <div class="text-[10px] text-muted">Masuk Bulan Ini</div>
+                        <div class="font-mono-num text-xs font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($cashflowInTotal, 0, ',', '.') }}</div>
+                    </div>
+                    <div class="rounded-xl px-2.5 py-2 border border-rose-500/20 bg-rose-500/5">
+                        <div class="text-[10px] text-muted">Keluar Bulan Ini</div>
+                        <div class="font-mono-num text-xs font-bold text-rose-700 dark:text-rose-400">Rp {{ number_format($cashflowOutTotal, 0, ',', '.') }}</div>
+                    </div>
+                    <div class="rounded-xl px-2.5 py-2 border border-blue-500/20 bg-blue-500/5">
+                        <div class="text-[10px] text-muted">{{ $scope === 'pribadi' ? 'Selisih Kas' : 'Laba Bulan Ini' }}</div>
+                        <div class="font-mono-num text-xs font-bold text-blue-700 dark:text-blue-300">
+                            {{ $cashflowProfitTotal >= 0 ? '+' : '-' }}Rp {{ number_format(abs($cashflowProfitTotal), 0, ',', '.') }}
+                        </div>
+                    </div>
+                    <div class="rounded-xl px-2.5 py-2 border border-amber-500/20 bg-amber-500/5">
+                        <div class="text-[10px] text-muted">Hutang Bulan Ini</div>
+                        <div class="font-mono-num text-xs font-bold text-amber-700 dark:text-amber-300">Rp {{ number_format($cashflowDebtTotal, 0, ',', '.') }}</div>
+                    </div>
                 </figcaption>
             </figure>
         </section>
