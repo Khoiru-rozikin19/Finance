@@ -58,6 +58,7 @@
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body>
+    <div id="vt-progress-bar" class="vt-progress-bar" aria-hidden="true"></div>
     <a href="#main-content" class="skip-link visually-hidden">Lewati ke konten utama</a>
 
     @php
@@ -209,16 +210,18 @@
                 </div>
 
                 <!-- Right Utility Controls (Search + Notifications + Theme Toggle + Account Menu) -->
-                <div class="flex items-center gap-1.5 sm:gap-2">
-                    @hasSection('has_search')
-                        <button type="button" command="show-modal" commandfor="quick-search-dialog" class="m3-search-trigger" aria-label="Cari cepat transaksi">
-                            <svg class="w-4 h-4 shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                            </svg>
-                            <span class="hidden sm:inline">Cari cepat...</span>
-                            <kbd class="hidden md:inline-block px-1.5 py-0.5 text-[10px] font-mono-num rounded border border-[var(--outline-variant)]" style="background-color: var(--surface-low);">Ctrl K</kbd>
-                        </button>
-                    @endif
+                <div id="topbar-utilities" class="flex items-center gap-1.5 sm:gap-2">
+                    <span id="topbar-search-slot" class="contents">
+                        @hasSection('has_search')
+                            <button type="button" command="show-modal" commandfor="quick-search-dialog" class="m3-search-trigger" aria-label="Cari cepat transaksi">
+                                <svg class="w-4 h-4 shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                                </svg>
+                                <span class="hidden sm:inline">Cari cepat...</span>
+                                <kbd class="hidden md:inline-block px-1.5 py-0.5 text-[10px] font-mono-num rounded border border-[var(--outline-variant)]" style="background-color: var(--surface-low);">Ctrl K</kbd>
+                            </button>
+                        @endif
+                    </span>
 
                     <button type="button" command="show-modal" commandfor="notifications-dialog" class="m3-icon-btn" aria-label="Notifikasi sistem ({{ $notifCount }} item)">
                         <svg class="w-5 h-5" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
@@ -416,6 +419,23 @@
         </div>
     </dialog>
 
-    @yield('dialogs')
+    <div id="page-dialogs">
+        @yield('dialogs')
+    </div>
+    <script type="speculationrules">
+        {
+            "prefetch": [{
+                "where": {
+                    "and": [
+                        { "href_matches": "/*" },
+                        { "not": { "href_matches": "/logout" } },
+                        { "not": { "href_matches": "/logout/*" } },
+                        { "not": { "href_matches": "/*export*" } }
+                    ]
+                },
+                "eagerness": "moderate"
+            }]
+        }
+    </script>
 </body>
 </html>

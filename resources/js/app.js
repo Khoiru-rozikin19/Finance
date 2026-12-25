@@ -1,22 +1,16 @@
 document.addEventListener('DOMContentLoaded', () => {
-    // 1. Light-dismiss fallback for browsers lacking <dialog closedby="any">
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-        const isOutside = (e, dialog) => {
-            const r = dialog.getBoundingClientRect();
-            return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-        };
-        for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-            let pressedOutside = false;
-            dialog.addEventListener('pointerdown', (e) => {
-                pressedOutside = isOutside(e, dialog);
-            });
-            dialog.addEventListener('pointerup', (e) => {
-                if (pressedOutside && isOutside(e, dialog)) dialog.close();
-            });
-        }
-    }
+    let pageAbortController = null;
+    let waPollTimer = null;
 
-    // 2. Fallback for Invoker Commands (`command` / `commandfor`) on older browsers
+    const escapeHtml = (str) => String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const fmtRp = (num) => 'Rp ' + Number(num || 0).toLocaleString('id-ID');
+
+    // 2. Fallback for Invoker Commands (`command` / `commandfor`) on older browsers (global delegation)
     if (!('commandForElement' in HTMLButtonElement.prototype)) {
         document.addEventListener('click', (e) => {
             const btn = e.target.closest('button[command][commandfor]');
@@ -29,27 +23,8 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Close dialog helper without inline onclick handlers
-    document.querySelectorAll('[data-close-dialog]').forEach((el) => {
-        el.addEventListener('click', () => el.closest('dialog')?.close());
-    });
-
-    // 3. Password visibility toggle (for Login / Settings forms)
-    document.querySelectorAll('[data-toggle-password]').forEach((btn) => {
-        const targetId = btn.getAttribute('data-toggle-password');
-        const input = targetId ? document.getElementById(targetId) : null;
-        if (!input) return;
-
-        btn.addEventListener('click', () => {
-            const showing = input.type === 'text';
-            input.type = showing ? 'password' : 'text';
-            btn.setAttribute('aria-pressed', showing ? 'false' : 'true');
-            btn.setAttribute('aria-label', showing ? 'Tampilkan kata sandi' : 'Sembunyikan kata sandi');
-        });
-    });
-
-    // 4. Accessible :user-invalid ARIA sync & fallback (Modern Web Guidance)
-    if (document.querySelector('form[data-validate-form]')) {
+    // 4. Accessible :user-invalid ARIA sync & fallback (global delegation)
+    {
         const linkError = (el, shown) => {
             const errorId = el.dataset.error;
             if (!errorId) return;
@@ -93,10 +68,6 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         };
 
-        document.querySelectorAll('form[data-validate-form] input, form[data-validate-form] select, form[data-validate-form] textarea').forEach((el) => {
-            if (el.type !== 'hidden') el.setAttribute('aria-invalid', 'false');
-        });
-
         document.addEventListener('blur', (e) => {
             const form = e.target.closest?.('form[data-validate-form]');
             if (!form) return;
@@ -132,20 +103,10 @@ document.addEventListener('DOMContentLoaded', () => {
         sidebarToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     });
 
-    // 6. Ctrl+K Quick Search Shortcut
-    const quickSearchDialog = document.getElementById('quick-search-dialog');
-    const quickSearchInput = document.getElementById('quick-search-input');
-    const quickSearchResults = document.getElementById('quick-search-results');
-
-    const escapeHtml = (str) => String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-
-    const fmtRp = (num) => 'Rp ' + Number(num || 0).toLocaleString('id-ID');
-
+    // 6. Ctrl+K Quick Search Shortcut (global)
     const renderQuickSearch = (query) => {
+        const quickSearchDialog = document.getElementById('quick-search-dialog');
+        const quickSearchResults = document.getElementById('quick-search-results');
         if (!quickSearchResults) return;
         const q = query.trim().toLowerCase();
         const rows = Array.from(document.querySelectorAll('#tx-tbody tr[data-tx-row]'));
@@ -184,7 +145,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const txSearch = document.getElementById('tx-search');
                 if (txSearch) {
                     txSearch.value = title;
-                    applyTxFilters();
+                    txSearch.dispatchEvent(new Event('input'));
                 }
                 document.getElementById('riwayat-transaksi')?.scrollIntoView({ behavior: 'smooth' });
             });
@@ -192,26 +153,19 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     };
 
-    if (quickSearchDialog) {
-        document.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-                e.preventDefault();
-                if (!quickSearchDialog.open) {
-                    quickSearchDialog.showModal();
-                    renderQuickSearch('');
-                }
+    document.addEventListener('keydown', (e) => {
+        const quickSearchDialog = document.getElementById('quick-search-dialog');
+        if (quickSearchDialog && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            if (!quickSearchDialog.open) {
+                quickSearchDialog.showModal();
+                renderQuickSearch('');
             }
-        });
-
-        quickSearchInput?.addEventListener('input', (e) => renderQuickSearch(e.target.value));
-        document.querySelectorAll('[commandfor="quick-search-dialog"]').forEach((btn) => {
-            btn.addEventListener('click', () => renderQuickSearch(quickSearchInput?.value || ''));
-        });
-    }
+        }
+    });
 
     // 7. Theme settings controller (System / Light / Dark + Header quick toggle)
     const metaScheme = document.querySelector('meta[name="color-scheme"]');
-    const themeRadios = document.querySelectorAll('input[name="theme-preference"]');
     const headerThemeBtn = document.getElementById('header-theme-btn');
 
     const getEffectiveTheme = () => {
@@ -227,11 +181,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const raw = localStorage.getItem('color-scheme');
             if (raw === 'light' || raw === 'dark') saved = raw;
         } catch (_) {}
-        themeRadios.forEach((r) => {
+        document.querySelectorAll('input[name="theme-preference"]').forEach((r) => {
             r.checked = r.value === saved;
         });
     };
-    syncThemeUI();
 
     const setColorScheme = (mode) => {
         try {
@@ -247,12 +200,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         syncThemeUI();
     };
-
-    themeRadios.forEach((radio) => {
-        radio.addEventListener('change', () => {
-            if (radio.checked) setColorScheme(radio.value);
-        });
-    });
 
     headerThemeBtn?.addEventListener('click', () => {
         const sysDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -271,51 +218,114 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // 8. Transaction Table Filter & Search
-    let activeFilter = 'all';
-    const filterBtns = document.querySelectorAll('[data-tx-filter]');
-    const searchInput = document.getElementById('tx-search');
-    const txTbody = document.getElementById('tx-tbody');
-    const txEmptyRow = document.getElementById('tx-empty-row');
-    const txCountLabel = document.getElementById('tx-count-label');
+    const bindPageFeatures = () => {
+        pageAbortController?.abort();
+        pageAbortController = new AbortController();
+        const { signal } = pageAbortController;
 
-    const applyTxFilters = () => {
-        if (!txTbody) return;
-        const q = (searchInput?.value || '').trim().toLowerCase();
-        const rows = txTbody.querySelectorAll('tr[data-tx-row]');
-        let visible = 0;
-        rows.forEach((row) => {
-            const type = row.getAttribute('data-type') || '';
-            const source = (row.getAttribute('data-source') || '').toLowerCase();
-            const text = (row.textContent || '').toLowerCase();
+        if (waPollTimer !== null) {
+            clearInterval(waPollTimer);
+            waPollTimer = null;
+        }
 
-            let matchFilter = true;
-            if (activeFilter === 'wa') {
-                matchFilter = source.includes('wa') || source.includes('ai');
-            } else if (activeFilter !== 'all') {
-                matchFilter = type === activeFilter;
+        // 1. Light-dismiss fallback for browsers lacking <dialog closedby="any">
+        if (!('closedBy' in HTMLDialogElement.prototype)) {
+            const isOutside = (e, dialog) => {
+                const r = dialog.getBoundingClientRect();
+                return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+            };
+            for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+                let pressedOutside = false;
+                dialog.addEventListener('pointerdown', (e) => {
+                    pressedOutside = isOutside(e, dialog);
+                }, { signal });
+                dialog.addEventListener('pointerup', (e) => {
+                    if (pressedOutside && isOutside(e, dialog)) dialog.close();
+                }, { signal });
             }
-            const matchSearch = !q || text.includes(q);
-            const show = matchFilter && matchSearch;
-            row.hidden = !show;
-            if (show) visible++;
-        });
-        if (txEmptyRow) txEmptyRow.hidden = visible > 0;
-        if (txCountLabel) txCountLabel.textContent = `${visible} transaksi ditampilkan`;
-    };
+        }
 
-    filterBtns.forEach((btn) => {
-        btn.addEventListener('click', () => {
-            activeFilter = btn.getAttribute('data-tx-filter') || 'all';
-            filterBtns.forEach((b) => {
-                b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
-                b.classList.toggle('is-active', b === btn);
+        // Close dialog helper without inline onclick handlers
+        document.querySelectorAll('[data-close-dialog]').forEach((el) => {
+            el.addEventListener('click', () => el.closest('dialog')?.close(), { signal });
+        });
+
+        // 3. Password visibility toggle (for Login / Settings forms)
+        document.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+            const targetId = btn.getAttribute('data-toggle-password');
+            const input = targetId ? document.getElementById(targetId) : null;
+            if (!input) return;
+
+            btn.addEventListener('click', () => {
+                const showing = input.type === 'text';
+                input.type = showing ? 'password' : 'text';
+                btn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+                btn.setAttribute('aria-label', showing ? 'Tampilkan kata sandi' : 'Sembunyikan kata sandi');
+            }, { signal });
+        });
+
+        document.querySelectorAll('form[data-validate-form] input, form[data-validate-form] select, form[data-validate-form] textarea').forEach((el) => {
+            if (el.type !== 'hidden') el.setAttribute('aria-invalid', 'false');
+        });
+
+        const quickSearchInput = document.getElementById('quick-search-input');
+        quickSearchInput?.addEventListener('input', (e) => renderQuickSearch(e.target.value), { signal });
+        document.querySelectorAll('[commandfor="quick-search-dialog"]').forEach((btn) => {
+            btn.addEventListener('click', () => renderQuickSearch(quickSearchInput?.value || ''), { signal });
+        });
+
+        syncThemeUI();
+        document.querySelectorAll('input[name="theme-preference"]').forEach((radio) => {
+            radio.addEventListener('change', () => {
+                if (radio.checked) setColorScheme(radio.value);
+            }, { signal });
+        });
+
+        // 8. Transaction Table Filter & Search
+        let activeFilter = 'all';
+        const filterBtns = document.querySelectorAll('[data-tx-filter]');
+        const searchInput = document.getElementById('tx-search');
+        const txTbody = document.getElementById('tx-tbody');
+        const txEmptyRow = document.getElementById('tx-empty-row');
+        const txCountLabel = document.getElementById('tx-count-label');
+
+        const applyTxFilters = () => {
+            if (!txTbody) return;
+            const q = (searchInput?.value || '').trim().toLowerCase();
+            const rows = txTbody.querySelectorAll('tr[data-tx-row]');
+            let visible = 0;
+            rows.forEach((row) => {
+                const type = row.getAttribute('data-type') || '';
+                const source = (row.getAttribute('data-source') || '').toLowerCase();
+                const text = (row.textContent || '').toLowerCase();
+
+                let matchFilter = true;
+                if (activeFilter === 'wa') {
+                    matchFilter = source.includes('wa') || source.includes('ai');
+                } else if (activeFilter !== 'all') {
+                    matchFilter = type === activeFilter;
+                }
+                const matchSearch = !q || text.includes(q);
+                const show = matchFilter && matchSearch;
+                row.hidden = !show;
+                if (show) visible++;
             });
-            applyTxFilters();
-        });
-    });
+            if (txEmptyRow) txEmptyRow.hidden = visible > 0;
+            if (txCountLabel) txCountLabel.textContent = `${visible} transaksi ditampilkan`;
+        };
 
-    searchInput?.addEventListener('input', applyTxFilters);
+        filterBtns.forEach((btn) => {
+            btn.addEventListener('click', () => {
+                activeFilter = btn.getAttribute('data-tx-filter') || 'all';
+                filterBtns.forEach((b) => {
+                    b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+                    b.classList.toggle('is-active', b === btn);
+                });
+                applyTxFilters();
+            }, { signal });
+        });
+
+        searchInput?.addEventListener('input', applyTxFilters, { signal });
 
     // 9. Konter + Personal WhatsApp Parser Preview (single modal in Dashboard)
     const parseAmountToken = (token, unit = '') => {
@@ -402,7 +412,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 waSimInput.value = chip.getAttribute('data-wa-sample') || '';
                 waSimInput.focus();
             }
-        });
+        }, { signal });
     });
 
     waSimForm?.addEventListener('submit', (e) => {
@@ -884,11 +894,205 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     if (waRefreshBtn) {
-        waRefreshBtn.addEventListener('click', pollWaStatus);
-        setInterval(() => {
+        waRefreshBtn.addEventListener('click', pollWaStatus, { signal });
+        waPollTimer = setInterval(() => {
             if (!document.hidden && waStatusBadge?.textContent?.trim() !== 'Terhubung (Online)') {
                 pollWaStatus();
             }
         }, 4500);
+    }
+    };
+
+    bindPageFeatures();
+
+    // 13. Premium In-App Directional View Transitions (Hover Prefetch + Instant DOM Swap)
+    if (
+        appShell
+        && document.getElementById('main-content')
+        && typeof document.startViewTransition === 'function'
+        && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+        const progressBar = document.getElementById('vt-progress-bar');
+        const prefetchCache = new Map();
+        const routeRank = (pathname) => {
+            const p = (pathname || '/').replace(/\/+$/, '') || '/';
+            if (p === '/' || p === '/dashboard') return 0;
+            if (p.startsWith('/transactions')) return 1;
+            if (p.startsWith('/wallets')) return 2;
+            if (p.startsWith('/debts')) return 3;
+            if (p.startsWith('/products')) return 4;
+            if (p.startsWith('/categories') || p.startsWith('/budgets')) return 5;
+            if (p.startsWith('/whatsapp')) return 6;
+            if (p.startsWith('/settings')) return 7;
+            return 99;
+        };
+
+        const isEligibleLink = (a) => {
+            if (!a || !a.href) return false;
+            if (a.target && a.target !== '_self') return false;
+            if (a.hasAttribute('download') || a.hasAttribute('data-no-vt')) return false;
+            try {
+                const url = new URL(a.href, location.href);
+                if (url.origin !== location.origin) return false;
+                if (url.pathname.startsWith('/logout') || url.pathname.includes('export')) return false;
+                if (url.pathname === location.pathname && url.search === location.search && url.hash) return false;
+                return true;
+            } catch (_) {
+                return false;
+            }
+        };
+
+        const fetchPageHtml = (url, useCache = true) => {
+            if (useCache) {
+                const cached = prefetchCache.get(url);
+                if (cached && Date.now() - cached.time < 12000) {
+                    return cached.promise;
+                }
+            }
+            const promise = fetch(url, {
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'FinbotViewTransition' },
+            }).then(async (res) => {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const finalUrl = res.url || url;
+                if (new URL(finalUrl).pathname === '/login') throw new Error('AuthRedirect');
+                const html = await res.text();
+                return { html, finalUrl };
+            });
+
+            prefetchCache.set(url, { promise, time: Date.now() });
+            promise.catch(() => prefetchCache.delete(url));
+            return promise;
+        };
+
+        let hoverTimer = null;
+        document.addEventListener('pointerenter', (e) => {
+            const a = e.target.closest?.('a');
+            if (!isEligibleLink(a)) return;
+            hoverTimer = window.setTimeout(() => {
+                fetchPageHtml(a.href, true).catch(() => {});
+            }, 45);
+        }, true);
+        document.addEventListener('pointerleave', (e) => {
+            if (e.target.closest?.('a')) window.clearTimeout(hoverTimer);
+        }, true);
+
+        const swapFromHtml = async (url, dirHint = null, pushHistory = true) => {
+            let showBarTimer = null;
+            let barVisible = false;
+            if (progressBar) {
+                showBarTimer = window.setTimeout(() => {
+                    barVisible = true;
+                    progressBar.classList.remove('is-done');
+                    progressBar.classList.add('is-loading');
+                }, 60);
+            }
+
+            try {
+                const { html, finalUrl } = await fetchPageHtml(url, true);
+                prefetchCache.delete(url);
+                window.clearTimeout(showBarTimer);
+
+                const nextDoc = new DOMParser().parseFromString(html, 'text/html');
+                const nextMain = nextDoc.getElementById('main-content');
+                const curMain = document.getElementById('main-content');
+                if (!nextDoc.getElementById('app-shell') || !nextMain || !curMain) {
+                    window.location.href = finalUrl;
+                    return;
+                }
+
+                const fromUrl = new URL(location.href);
+                const toUrl = new URL(finalUrl, location.href);
+                let dir = dirHint;
+                if (!dir) {
+                    if (fromUrl.pathname === toUrl.pathname) {
+                        dir = 'crossfade';
+                    } else {
+                        const fromRank = routeRank(fromUrl.pathname);
+                        const toRank = routeRank(toUrl.pathname);
+                        dir = (fromRank !== 99 && toRank !== 99 && toRank < fromRank) ? 'backward' : 'forward';
+                    }
+                }
+
+                document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+                document.documentElement.dataset.vtDir = dir;
+
+                const updateDom = () => {
+                    document.title = nextDoc.title;
+                    curMain.innerHTML = nextMain.innerHTML;
+                    curMain.className = nextMain.className;
+
+                    const curDialogs = document.getElementById('page-dialogs');
+                    const nextDialogs = nextDoc.getElementById('page-dialogs');
+                    if (curDialogs && nextDialogs) curDialogs.innerHTML = nextDialogs.innerHTML;
+
+                    const curSearchSlot = document.getElementById('topbar-search-slot');
+                    const nextSearchSlot = nextDoc.getElementById('topbar-search-slot');
+                    if (curSearchSlot && nextSearchSlot) curSearchSlot.innerHTML = nextSearchSlot.innerHTML;
+
+                    const curSideTop = document.querySelector('.m3-sidebar > div');
+                    const nextSideTop = nextDoc.querySelector('.m3-sidebar > div');
+                    if (curSideTop && nextSideTop) curSideTop.innerHTML = nextSideTop.innerHTML;
+
+                    const curBottomNav = document.querySelector('.m3-bottom-nav');
+                    const nextBottomNav = nextDoc.querySelector('.m3-bottom-nav');
+                    if (curBottomNav && nextBottomNav) curBottomNav.innerHTML = nextBottomNav.innerHTML;
+
+                    const curMobileNav = document.getElementById('mobile-nav-dialog');
+                    const nextMobileNav = nextDoc.getElementById('mobile-nav-dialog');
+                    if (curMobileNav && nextMobileNav) curMobileNav.innerHTML = nextMobileNav.innerHTML;
+
+                    if (pushHistory) {
+                        history.pushState({ vtUrl: finalUrl, vtRank: routeRank(toUrl.pathname) }, '', finalUrl);
+                    }
+                    window.scrollTo({ top: 0, behavior: 'instant' });
+                    bindPageFeatures();
+                };
+
+                let transition;
+                try {
+                    transition = document.startViewTransition({ update: updateDom, types: [dir] });
+                } catch (_) {
+                    transition = document.startViewTransition(updateDom);
+                }
+
+                transition.finished.finally(() => {
+                    delete document.documentElement.dataset.vtDir;
+                });
+            } catch (_) {
+                window.clearTimeout(showBarTimer);
+                window.location.href = url;
+            } finally {
+                if (progressBar && barVisible) {
+                    progressBar.classList.remove('is-loading');
+                    progressBar.classList.add('is-done');
+                    window.setTimeout(() => progressBar.classList.remove('is-done'), 220);
+                }
+            }
+        };
+
+        let currentPathname = location.pathname;
+        history.replaceState({ vtUrl: location.href, vtRank: routeRank(location.pathname) }, '', location.href);
+
+        document.addEventListener('click', (e) => {
+            if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            const a = e.target.closest?.('a');
+            if (!isEligibleLink(a)) return;
+            e.preventDefault();
+            swapFromHtml(a.href, null, true).then(() => {
+                currentPathname = location.pathname;
+            });
+        });
+
+        window.addEventListener('popstate', () => {
+            const fromRank = routeRank(currentPathname);
+            const toRank = routeRank(location.pathname);
+            const dir = currentPathname === location.pathname
+                ? 'crossfade'
+                : (fromRank !== 99 && toRank !== 99 && toRank > fromRank ? 'forward' : 'backward');
+            swapFromHtml(location.href, dir, false).then(() => {
+                currentPathname = location.pathname;
+            });
+        });
     }
 });

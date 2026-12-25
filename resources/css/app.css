@@ -974,6 +974,46 @@ dialog.drawer-dialog {
     background: linear-gradient(90deg, #2563eb, #0284c7);
 }
 
+/* Smooth App-Like Page Transitions (Same-Document & Cross-Document View Transitions) */
+@view-transition {
+    navigation: auto;
+}
+
+html {
+    scrollbar-gutter: stable;
+}
+
+.vt-progress-bar {
+    position: fixed;
+    inset-block-start: 0;
+    inset-inline: 0;
+    block-size: 3px;
+    z-index: 9999;
+    pointer-events: none;
+    background: linear-gradient(90deg, #2563eb, #38bdf8, #2563eb);
+    background-size: 200% 100%;
+    transform-origin: left center;
+    transform: scaleX(0);
+    opacity: 0;
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.vt-progress-bar.is-loading {
+    opacity: 1;
+    transform: scaleX(0.78);
+    animation: vt-bar-shimmer 1s linear infinite;
+}
+
+.vt-progress-bar.is-done {
+    opacity: 0;
+    transform: scaleX(1);
+}
+
+@keyframes vt-bar-shimmer {
+    from { background-position: 200% 0; }
+    to { background-position: 0 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
     @view-transition {
         navigation: none;
@@ -985,12 +1025,7 @@ dialog.drawer-dialog {
     }
 }
 
-/* Smooth App-Like Page Transitions (Cross-Document View Transitions API) */
 @media (prefers-reduced-motion: no-preference) {
-    @view-transition {
-        navigation: auto;
-    }
-
     .m3-topbar {
         view-transition-name: app-topbar;
     }
@@ -1014,8 +1049,9 @@ dialog.drawer-dialog {
     ::view-transition-group(app-sidebar),
     ::view-transition-group(app-topbar),
     ::view-transition-group(app-bottom-nav) {
-        z-index: 30;
-        animation-duration: 140ms;
+        z-index: 40;
+        animation-duration: 160ms;
+        animation-timing-function: ease-out;
     }
 
     ::view-transition-group(main-canvas) {
@@ -1023,36 +1059,66 @@ dialog.drawer-dialog {
         overflow: clip;
     }
 
+    ::view-transition-image-pair(main-canvas) {
+        isolation: isolate;
+    }
+
+    ::view-transition-old(main-canvas),
+    ::view-transition-new(main-canvas) {
+        height: auto;
+        min-height: 100%;
+        object-fit: none;
+        object-position: top left;
+        animation-fill-mode: both;
+    }
+
     ::view-transition-old(root) {
-        animation: 180ms cubic-bezier(0.22, 1, 0.36, 1) both vt-fade-out;
+        animation: 220ms cubic-bezier(0.22, 1, 0.36, 1) both vt-fade-out;
     }
 
     ::view-transition-new(root) {
-        animation: 220ms cubic-bezier(0.22, 1, 0.36, 1) both vt-fade-in;
+        animation: 280ms cubic-bezier(0.16, 1, 0.3, 1) both vt-fade-in;
     }
 
+    /* Forward (Default): incoming page glides smoothly in from right over receding old page */
     ::view-transition-old(main-canvas) {
-        animation: 210ms cubic-bezier(0.22, 1, 0.36, 1) both vt-slide-out-left;
+        z-index: 1;
+        animation: 300ms cubic-bezier(0.32, 0, 0.67, 0) both vt-push-out-left;
     }
 
     ::view-transition-new(main-canvas) {
-        animation: 260ms cubic-bezier(0.22, 1, 0.36, 1) both vt-slide-in-right;
+        z-index: 2;
+        box-shadow: -16px 0 40px rgb(15 23 42 / 0.08);
+        animation: 360ms cubic-bezier(0.16, 1, 0.3, 1) both vt-push-in-right;
     }
 
+    /* Backward: top page glides out to the right revealing previous page gliding in from left */
+    html[data-vt-dir="backward"]::view-transition-old(main-canvas),
     html:active-view-transition-type(backward)::view-transition-old(main-canvas) {
-        animation-name: vt-slide-out-right;
+        z-index: 2;
+        box-shadow: -16px 0 40px rgb(15 23 42 / 0.08);
+        animation: 320ms cubic-bezier(0.32, 0, 0.67, 0) both vt-push-out-right;
     }
 
+    html[data-vt-dir="backward"]::view-transition-new(main-canvas),
     html:active-view-transition-type(backward)::view-transition-new(main-canvas) {
-        animation-name: vt-slide-in-left;
+        z-index: 1;
+        box-shadow: none;
+        animation: 360ms cubic-bezier(0.16, 1, 0.3, 1) both vt-push-in-left;
     }
 
+    /* Same-page filter / period change: soft depth fade */
+    html[data-vt-dir="crossfade"]::view-transition-old(main-canvas),
     html:active-view-transition-type(crossfade)::view-transition-old(main-canvas) {
-        animation: 170ms ease-out both vt-fade-out;
+        z-index: 1;
+        animation: 180ms ease-out both vt-fade-out;
     }
 
+    html[data-vt-dir="crossfade"]::view-transition-new(main-canvas),
     html:active-view-transition-type(crossfade)::view-transition-new(main-canvas) {
-        animation: 210ms cubic-bezier(0.22, 1, 0.36, 1) both vt-fade-rise-in;
+        z-index: 2;
+        box-shadow: none;
+        animation: 260ms cubic-bezier(0.16, 1, 0.3, 1) both vt-fade-rise-in;
     }
 }
 
@@ -1071,34 +1137,34 @@ dialog.drawer-dialog {
 @keyframes vt-fade-rise-in {
     from {
         opacity: 0;
-        transform: translateY(6px);
+        transform: translateY(10px) scale(0.992);
     }
 }
 
-@keyframes vt-slide-out-left {
+@keyframes vt-push-out-left {
     to {
-        opacity: 0;
-        transform: translateX(-28px);
+        opacity: 0.25;
+        transform: translateX(-14%) scale(0.98);
     }
 }
 
-@keyframes vt-slide-in-right {
+@keyframes vt-push-in-right {
     from {
         opacity: 0;
-        transform: translateX(32px);
+        transform: translateX(22%) scale(0.99);
     }
 }
 
-@keyframes vt-slide-out-right {
+@keyframes vt-push-out-right {
     to {
         opacity: 0;
-        transform: translateX(28px);
+        transform: translateX(22%) scale(0.99);
     }
 }
 
-@keyframes vt-slide-in-left {
+@keyframes vt-push-in-left {
     from {
-        opacity: 0;
-        transform: translateX(-32px);
+        opacity: 0.25;
+        transform: translateX(-14%) scale(0.98);
     }
 }
