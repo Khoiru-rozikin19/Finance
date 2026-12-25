@@ -1012,7 +1012,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 let dir = dirHint;
                 if (!dir) {
                     if (fromUrl.pathname === toUrl.pathname) {
-                        dir = 'crossfade';
+                        const scopeRank = { all: 0, pribadi: 1, konter: 2 };
+                        const periodRank = { month: 0, week: 1, today: 2 };
+                        const fromScope = scopeRank[fromUrl.searchParams.get('scope') || 'all'];
+                        const toScope = scopeRank[toUrl.searchParams.get('scope') || 'all'];
+                        const fromPeriod = periodRank[fromUrl.searchParams.get('period') || 'month'];
+                        const toPeriod = periodRank[toUrl.searchParams.get('period') || 'month'];
+
+                        if (fromScope !== undefined && toScope !== undefined && fromScope !== toScope) {
+                            dir = toScope < fromScope ? 'backward' : 'forward';
+                        } else if (fromPeriod !== undefined && toPeriod !== undefined && fromPeriod !== toPeriod) {
+                            dir = toPeriod < fromPeriod ? 'backward' : 'forward';
+                        } else {
+                            dir = 'crossfade';
+                        }
                     } else {
                         const fromRank = routeRank(fromUrl.pathname);
                         const toRank = routeRank(toUrl.pathname);

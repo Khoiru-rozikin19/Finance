@@ -1057,8 +1057,8 @@ html {
     ::view-transition-group(main-canvas) {
         z-index: 10;
         overflow: clip;
-        animation-duration: 380ms;
-        animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+        animation-duration: 420ms;
+        animation-timing-function: cubic-bezier(0.32, 0.08, 0.24, 1);
     }
 
     ::view-transition-image-pair(main-canvas) {
@@ -1076,52 +1076,52 @@ html {
     }
 
     ::view-transition-old(root) {
-        animation: 200ms cubic-bezier(0.22, 1, 0.36, 1) both vt-fade-out;
+        animation: 220ms cubic-bezier(0.32, 0.08, 0.24, 1) both vt-fade-out;
     }
 
     ::view-transition-new(root) {
-        animation: 260ms cubic-bezier(0.22, 1, 0.36, 1) both vt-fade-in;
+        animation: 280ms cubic-bezier(0.32, 0.08, 0.24, 1) both vt-fade-in;
     }
 
     /* Forward (Default): crisp full-canvas Directional Slide from right to left */
     ::view-transition-old(main-canvas) {
         z-index: 1;
-        animation: 380ms cubic-bezier(0.22, 1, 0.36, 1) both vt-slide-push-out-left;
+        animation: 420ms cubic-bezier(0.32, 0.08, 0.24, 1) both vt-slide-push-out-left;
     }
 
     ::view-transition-new(main-canvas) {
         z-index: 2;
-        box-shadow: -20px 0 48px rgb(15 23 42 / 0.14);
-        animation: 380ms cubic-bezier(0.22, 1, 0.36, 1) both vt-slide-push-in-right;
+        box-shadow: -24px 0 54px rgb(15 23 42 / 0.16);
+        animation: 420ms cubic-bezier(0.32, 0.08, 0.24, 1) both vt-slide-push-in-right;
     }
 
     /* Backward: top page slides cleanly off to right revealing previous page from left */
     html[data-vt-dir="backward"]::view-transition-old(main-canvas),
     html:active-view-transition-type(backward)::view-transition-old(main-canvas) {
         z-index: 2;
-        box-shadow: -20px 0 48px rgb(15 23 42 / 0.14);
-        animation: 380ms cubic-bezier(0.22, 1, 0.36, 1) both vt-slide-push-out-right;
+        box-shadow: -24px 0 54px rgb(15 23 42 / 0.16);
+        animation: 420ms cubic-bezier(0.32, 0.08, 0.24, 1) both vt-slide-push-out-right;
     }
 
     html[data-vt-dir="backward"]::view-transition-new(main-canvas),
     html:active-view-transition-type(backward)::view-transition-new(main-canvas) {
         z-index: 1;
         box-shadow: none;
-        animation: 380ms cubic-bezier(0.22, 1, 0.36, 1) both vt-slide-push-in-left;
+        animation: 420ms cubic-bezier(0.32, 0.08, 0.24, 1) both vt-slide-push-in-left;
     }
 
     /* Same-page filter / period change: soft depth fade */
     html[data-vt-dir="crossfade"]::view-transition-old(main-canvas),
     html:active-view-transition-type(crossfade)::view-transition-old(main-canvas) {
         z-index: 1;
-        animation: 180ms ease-out both vt-fade-out;
+        animation: 200ms ease-out both vt-fade-out;
     }
 
     html[data-vt-dir="crossfade"]::view-transition-new(main-canvas),
     html:active-view-transition-type(crossfade)::view-transition-new(main-canvas) {
         z-index: 2;
         box-shadow: none;
-        animation: 240ms cubic-bezier(0.22, 1, 0.36, 1) both vt-fade-rise-in;
+        animation: 260ms cubic-bezier(0.32, 0.08, 0.24, 1) both vt-fade-rise-in;
     }
 }
 
@@ -1150,8 +1150,8 @@ html {
         transform: translateX(0);
     }
     to {
-        opacity: 0.4;
-        transform: translateX(-35%);
+        opacity: 0.35;
+        transform: translateX(-42%);
     }
 }
 
@@ -1179,8 +1179,8 @@ html {
 
 @keyframes vt-slide-push-in-left {
     from {
-        opacity: 0.4;
-        transform: translateX(-35%);
+        opacity: 0.35;
+        transform: translateX(-42%);
     }
     to {
         opacity: 1;
