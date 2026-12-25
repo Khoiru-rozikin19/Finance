@@ -152,7 +152,12 @@
                         };
                         $walletDisplay = $tx->payments->isNotEmpty()
                             ? $tx->payments->map(fn ($p) => ($p->wallet?->name ?? '-').' Rp '.number_format($p->amount, 0, ',', '.'))->implode(' + ')
-                            : ($tx->wallet?->name ?? ($tx->debt_amount > 0 ? 'Full Hutang' : ($tx->debtPayments->isNotEmpty() ? 'Bayar dari Titipan' : '-')));
+                            : ($tx->wallet?->name ?? ($tx->debtPayments->isNotEmpty()
+                                ? ($tx->debt_amount > 0 ? 'Potong Titipan + Piutang' : 'Bayar dari Titipan')
+                                : ($tx->debt_amount > 0 ? 'Full Hutang' : '-')));
+                        if ($tx->payments->isNotEmpty() && $tx->debtPayments->isNotEmpty()) {
+                            $walletDisplay .= ' + Potong Titipan Rp '.number_format((int) $tx->debtPayments->sum('amount'), 0, ',', '.');
+                        }
                         if ($tx->type === 'transfer' && $tx->targetWallet) {
                             $walletDisplay .= ' → '.$tx->targetWallet->name;
                         }

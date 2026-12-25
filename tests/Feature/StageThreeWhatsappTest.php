@@ -575,4 +575,182 @@ class StageThreeWhatsappTest extends TestCase
         $this->assertSame('unpaid', $debt->fresh()->status);
         $this->assertSame(69000, $debt->fresh()->remaining_amount);
     }
+
+    public function test_payable_ambil_fast_path_supports_product_ok_wallet_transfer_and_excess_cash_or_kasbon(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+        $user->whatsappSetting->update(['ai_mode' => 'finance', 'ai_enabled' => true]);
+
+        $cash = Wallet::where('user_id', $user->id)->where('name', 'Cash / Laci Konter')->firstOrFail();
+        $server = Wallet::where('user_id', $user->id)->where('is_server_balance', true)->firstOrFail();
+        $server->update(['aliases' => array_merge($server->aliases ?? [], ['ok'])]);
+
+        $d2 = Wallet::create([
+            'user_id' => $user->id,
+            'name' => 'DANA2',
+            'type' => 'ewallet',
+            'balance' => 1000000,
+            'aliases' => ['d2'],
+            'is_server_balance' => false,
+            'is_active' => true,
+            'sort_order' => 5,
+        ]);
+        $brimo = Wallet::create([
+            'user_id' => $user->id,
+            'name' => 'Brimo',
+            'type' => 'bank',
+            'balance' => 2000000,
+            'aliases' => ['b', 'brimo'],
+            'is_server_balance' => false,
+            'is_active' => true,
+            'sort_order' => 6,
+        ]);
+
+        \App\Models\Product::create([
+            'user_id' => $user->id,
+            'category_group' => 'XL',
+            'server_code' => 'XAK69',
+            'custom_code' => 'AKRAB69',
+            'name' => '38GB Reguler',
+            'cost_price' => 62150,
+            'sell_price' => 69000,
+        ]);
+
+        $startCash = $cash->balance;
+        $startServer = $server->balance;
+        $startD2 = $d2->balance;
+        $startBrimo = $brimo->balance;
+
+        // 1. Sarman titip 900k via DANA2 -> DANA2 +900k, payable debt 900k
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'sarman titip d2 900k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $d2->refresh();
+        $this->assertSame($startD2 + 900000, $d2->balance);
+
+        // 2. Multi-step deductions from Sarman's 900k deposit across all 4 formats:
+        //    - sarman ambil akrab69 (69k, modal 62150, laba 6850, sisa 831k)
+        //    - sarman ambil ok 23150, 25k (25k, modal 23150, laba 1850, sisa 806k)
+        //    - sarman ambil d2 200k, 205k (205k, modal 200k, laba 5000, sisa 601k)
+        //    - sarman ambil b 591k, 601k (601k, modal 591k, laba 10000, sisa 0 -> lunas)
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => "sarman ambil akrab69\nsarman ambil ok 23150, 25k\nsarman ambil d2 200k, 205k\nsarman ambil b 591k, 601k",
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $sarmanDebt = \App\Models\Debt::where('user_id', $user->id)
+            ->where('type', 'payable')
+            ->where('normalized_name', 'sarman')
+            ->firstOrFail();
+
+        $this->assertSame('paid', $sarmanDebt->status);
+        $this->assertSame(0, $sarmanDebt->remaining_amount);
+        $this->assertSame($startCash, $cash->fresh()->balance);
+        $this->assertSame($startServer - 62150 - 23150, $server->fresh()->balance);
+        $this->assertSame($startD2 + 900000 - 200000, $d2->fresh()->balance);
+        $this->assertSame($startBrimo - 591000, $brimo->fresh()->balance);
+
+        // 3. Siti titip 100k, then tries ambil b 150k, 155k WITHOUT excess suffix -> fails cleanly without altering balances
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'siti titip d2 100k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $d2AfterSiti = $d2->fresh()->balance;
+        $brimoAfterSarman = $brimo->fresh()->balance;
+
+        $failRes = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'siti ambil b 150k, 155k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'failed']);
+
+        $this->assertStringContainsString('kurang Rp 55.000', (string) $failRes->json('reply'));
+        $this->assertSame($brimoAfterSarman, $brimo->fresh()->balance);
+
+        // 4. Siti retries with trailing "cash" -> 100k from titipan + 55k masuk Cash, Brimo -150k, profit +5k
+        $cashRes = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'siti ambil b 150k, 155k cash',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $this->assertStringContainsString('Potong Titipan Rp 100.000', (string) $cashRes->json('reply'));
+        $this->assertSame($startCash + 55000, $cash->fresh()->balance);
+        $this->assertSame($brimoAfterSarman - 150000, $brimo->fresh()->balance);
+
+        $sitiPayable = \App\Models\Debt::where('user_id', $user->id)
+            ->where('type', 'payable')
+            ->where('normalized_name', 'siti')
+            ->firstOrFail();
+        $this->assertSame('paid', $sitiPayable->status);
+        $this->assertSame(0, $sitiPayable->remaining_amount);
+
+        // Verify transaction row renders both Cash and Potong Titipan
+        $this->actingAs($user)
+            ->get('/transactions')
+            ->assertOk()
+            ->assertSee('Potong Titipan Rp 100.000');
+
+        // Delete Siti's split transaction -> rolls back Cash +55k, Brimo -150k, AND restores Siti titipan to 100k unpaid
+        $sitiTx = Transaction::findOrFail((int) $cashRes->json('transaction_id'));
+        app(\App\Services\LedgerService::class)->deleteTransaction($user, $sitiTx);
+        $this->assertSame($startCash, $cash->fresh()->balance);
+        $this->assertSame($brimoAfterSarman, $brimo->fresh()->balance);
+        $this->assertSame('unpaid', $sitiPayable->fresh()->status);
+        $this->assertSame(100000, $sitiPayable->fresh()->remaining_amount);
+
+        // 5. Budi titip 100k, then ambil b 150k, 155k kasbon -> 100k payable paid + 55k receivable created
+        $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'budi titip d2 100k',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $kasbonRes = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'budi ambil b 150k, 155k kasbon',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'processed']);
+
+        $budiPayable = \App\Models\Debt::where('user_id', $user->id)
+            ->where('type', 'payable')
+            ->where('normalized_name', 'budi')
+            ->firstOrFail();
+        $budiReceivable = \App\Models\Debt::where('user_id', $user->id)
+            ->where('type', 'receivable')
+            ->where('normalized_name', 'budi')
+            ->firstOrFail();
+
+        $this->assertSame('paid', $budiPayable->status);
+        $this->assertSame(0, $budiPayable->remaining_amount);
+        $this->assertSame('unpaid', $budiReceivable->status);
+        $this->assertSame(55000, $budiReceivable->remaining_amount);
+        $this->assertSame($startCash, $cash->fresh()->balance);
+        $this->assertSame($brimoAfterSarman - 150000, $brimo->fresh()->balance);
+        $this->assertSame($d2AfterSiti + 100000, $d2->fresh()->balance);
+        $this->assertStringContainsString('Potong Titipan Rp 100.000', (string) $kasbonRes->json('reply'));
+    }
 }

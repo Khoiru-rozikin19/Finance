@@ -306,7 +306,8 @@ class LedgerService
             }
         }
 
-        $cashExpected = $amount - $debtAmount;
+        $payableOffset = max(0, (int) ($data['payable_offset_amount'] ?? 0));
+        $cashExpected = max(0, $amount - $debtAmount - $payableOffset);
         $allowNullWallet = (bool) ($data['allow_null_wallet'] ?? false);
 
         if ($payments !== []) {
