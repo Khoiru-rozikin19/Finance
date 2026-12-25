@@ -13,6 +13,48 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="expect" href="#main-content" blocking="render">
+    <script blocking="render">
+        if ('onpagereveal' in window) {
+            window.addEventListener('pagereveal', (event) => {
+                if (!event.viewTransition || !window.navigation?.activation) return;
+                const routeRank = (pathname) => {
+                    const p = (pathname || '/').replace(/\/+$/, '') || '/';
+                    if (p === '/' || p === '/dashboard') return 0;
+                    if (p.startsWith('/transactions')) return 1;
+                    if (p.startsWith('/wallets')) return 2;
+                    if (p.startsWith('/debts')) return 3;
+                    if (p.startsWith('/products')) return 4;
+                    if (p.startsWith('/categories') || p.startsWith('/budgets')) return 5;
+                    if (p.startsWith('/whatsapp')) return 6;
+                    if (p.startsWith('/settings')) return 7;
+                    return 99;
+                };
+                try {
+                    const act = window.navigation.activation;
+                    const fromUrl = act.from?.url ? new URL(act.from.url) : null;
+                    const toUrl = new URL(act.entry?.url || location.href);
+                    if (!fromUrl) return;
+
+                    if (fromUrl.pathname === toUrl.pathname) {
+                        event.viewTransition.types.add('crossfade');
+                        return;
+                    }
+                    if (act.navigationType === 'traverse' && act.from && act.entry && act.from.index > act.entry.index) {
+                        event.viewTransition.types.add('backward');
+                        return;
+                    }
+                    const fromRank = routeRank(fromUrl.pathname);
+                    const toRank = routeRank(toUrl.pathname);
+                    if (fromRank !== 99 && toRank !== 99) {
+                        event.viewTransition.types.add(toRank < fromRank ? 'backward' : 'forward');
+                        return;
+                    }
+                    event.viewTransition.types.add('forward');
+                } catch (e) {}
+            });
+        }
+    </script>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body>
