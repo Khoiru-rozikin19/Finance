@@ -66,8 +66,8 @@
     <!-- 4-Column Executive KPI Grid -->
     <section aria-labelledby="kpi-heading">
         <h2 id="kpi-heading" class="visually-hidden">Ringkasan Angka Keuangan</h2>
-        <div class="dash-kpi-grid">
-            <article class="dash-kpi-card m3-card-blue">
+        <div class="dash-kpi-grid {{ $scope !== 'pribadi' ? 'dash-kpi-grid--split' : '' }}">
+            <article class="dash-kpi-card {{ $scope !== 'pribadi' ? 'max-lg:col-span-2' : '' }} m3-card-blue">
                 <header class="flex items-center justify-between gap-2">
                     <span class="text-xs font-semibold text-muted">Total Saldo Nyata</span>
                     <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs" style="background-color: var(--primary-container); color: var(--on-primary-container);" aria-hidden="true">💳</span>
@@ -90,27 +90,64 @@
                 </footer>
             </article>
 
-            <article class="dash-kpi-card m3-card-emerald">
-                <header class="flex items-center justify-between gap-2">
-                    <span class="text-xs font-semibold text-muted">{{ $scope === 'konter' ? 'Omzet Penjualan' : 'Uang Masuk' }}</span>
-                    <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" aria-hidden="true">↓</span>
-                </header>
-                <div class="flex items-baseline justify-between gap-2">
-                    <div class="font-mono-num text-lg sm:text-xl font-bold tracking-tight text-emerald-700 dark:text-emerald-400">Rp {{ number_format($summary['income_period'], 0, ',', '.') }}</div>
-                    <a href="{{ route('transactions.index', ['scope' => $scope !== 'all' ? $scope : null]) }}" aria-label="Lihat detail pemasukan" class="text-xs font-semibold text-emerald-700 dark:text-emerald-300 no-underline hover:underline">Detail →</a>
-                </div>
-                <footer class="text-[11px] text-muted font-mono-num space-y-0.5">
-                    @if (($summary['receivable_paid_period'] ?? 0) > 0)
-                        <div>
-                            <a href="{{ route('debts.index', ['tab' => 'paid']) }}" class="font-semibold text-emerald-700 dark:text-emerald-300 no-underline hover:underline">
-                                + Pelunasan piutang masuk: Rp {{ number_format($summary['receivable_paid_period'], 0, ',', '.') }} →
-                            </a>
+            @if ($scope === 'pribadi')
+                <article class="dash-kpi-card m3-card-emerald">
+                    <header class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-semibold text-muted">Uang Masuk</span>
+                        <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" aria-hidden="true">↓</span>
+                    </header>
+                    <div class="flex items-baseline justify-between gap-2">
+                        <div class="font-mono-num text-lg sm:text-xl font-bold tracking-tight text-emerald-700 dark:text-emerald-400">Rp {{ number_format($summary['income_period'], 0, ',', '.') }}</div>
+                        <a href="{{ route('transactions.index', ['scope' => 'pribadi']) }}" aria-label="Lihat detail pemasukan" class="text-xs font-semibold text-emerald-700 dark:text-emerald-300 no-underline hover:underline">Detail →</a>
+                    </div>
+                    <footer class="text-[11px] text-muted font-mono-num space-y-0.5">
+                        @if (($summary['receivable_paid_period'] ?? 0) > 0)
+                            <div>
+                                <a href="{{ route('debts.index', ['tab' => 'paid']) }}" class="font-semibold text-emerald-700 dark:text-emerald-300 no-underline hover:underline">
+                                    + Pelunasan piutang masuk: Rp {{ number_format($summary['receivable_paid_period'], 0, ',', '.') }} →
+                                </a>
+                            </div>
+                        @else
+                            <div>{{ $summary['tx_count_period'] }} transaksi di periode ini</div>
+                        @endif
+                    </footer>
+                </article>
+            @else
+                <article class="dash-kpi-card dash-kpi-card--split m3-card-emerald">
+                    <header class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-semibold text-muted">Arus Keuangan</span>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <a href="{{ route('transactions.index', ['scope' => $scope !== 'all' ? $scope : null]) }}" aria-label="Lihat detail arus keuangan" class="text-xs font-semibold text-emerald-700 dark:text-emerald-300 no-underline hover:underline">Detail →</a>
+                            <span class="w-7 h-7 rounded-full inline-flex items-center justify-center text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" aria-hidden="true">⇅</span>
                         </div>
-                    @else
-                        <div>{{ $summary['tx_count_period'] }} transaksi di periode ini</div>
-                    @endif
-                </footer>
-            </article>
+                    </header>
+                    <div class="grid grid-cols-2 divide-x divide-emerald-500/25 gap-2.5 items-center">
+                        <div class="min-w-0">
+                            <div class="text-[11px] font-medium text-muted">Masuk / Omzet</div>
+                            <div class="font-mono-num text-[15px] sm:text-base xl:text-lg font-bold tracking-tight text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                Rp {{ number_format($summary['income_period'], 0, ',', '.') }}
+                            </div>
+                        </div>
+                        <div class="min-w-0 ps-2.5">
+                            <div class="text-[11px] font-medium text-muted">Modal Keluar</div>
+                            <div class="font-mono-num text-[15px] sm:text-base xl:text-lg font-bold tracking-tight text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                                Rp {{ number_format($summary['modal_period'], 0, ',', '.') }}
+                            </div>
+                        </div>
+                    </div>
+                    <footer class="text-[11px] text-muted font-mono-num space-y-0.5">
+                        @if (($summary['receivable_paid_period'] ?? 0) > 0)
+                            <div>
+                                <a href="{{ route('debts.index', ['tab' => 'paid']) }}" class="font-semibold text-emerald-700 dark:text-emerald-300 no-underline hover:underline">
+                                    + Pelunasan piutang masuk: Rp {{ number_format($summary['receivable_paid_period'], 0, ',', '.') }} →
+                                </a>
+                            </div>
+                        @else
+                            <div>{{ $summary['tx_count_period'] }} transaksi di periode ini</div>
+                        @endif
+                    </footer>
+                </article>
+            @endif
 
             @if ($scope === 'konter')
                 <article class="dash-kpi-card m3-card-cyan">

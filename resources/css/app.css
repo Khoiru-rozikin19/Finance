@@ -937,6 +937,34 @@ dialog.drawer-dialog {
         grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 1rem;
     }
+
+    .dash-kpi-grid.dash-kpi-grid--split {
+        grid-template-columns: minmax(0, 0.98fr) minmax(0, 1.48fr) minmax(0, 1fr) minmax(0, 0.78fr);
+    }
+}
+
+.tx-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.875rem;
+}
+
+@media (width >= 64rem) {
+    .tx-summary-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.875rem;
+    }
+
+    .tx-summary-grid.tx-summary-grid--split {
+        grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.48fr) minmax(0, 0.92fr) minmax(0, 0.98fr);
+    }
+}
+
+@media (width < 64rem) {
+    .dash-kpi-card--split,
+    .tx-metric-card--split {
+        grid-column: span 2 / span 2;
+    }
 }
 
 .dash-kpi-card {

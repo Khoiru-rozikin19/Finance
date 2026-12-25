@@ -36,20 +36,43 @@
     @endif
 
     <!-- Filtered Summary Strip -->
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+    @php
+        $scopeFilter = $filters['scope'] ?? 'all';
+    @endphp
+    <div class="tx-summary-grid {{ $scopeFilter !== 'pribadi' ? 'tx-summary-grid--split' : '' }}">
         <article class="m3-metric-card m3-card-violet">
             <span class="text-xs font-medium text-muted">Jumlah Data</span>
             <div class="font-mono-num text-lg font-bold">{{ $summary['count'] }} Transaksi</div>
         </article>
-        <article class="m3-metric-card m3-card-emerald">
-            <span class="text-xs font-medium text-muted">Masuk / Omzet Jual</span>
-            <div class="font-mono-num text-lg font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($summary['in'], 0, ',', '.') }}</div>
-        </article>
+        @if ($scopeFilter === 'pribadi')
+            <article class="m3-metric-card m3-card-emerald">
+                <span class="text-xs font-medium text-muted">Uang Masuk</span>
+                <div class="font-mono-num text-lg font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($summary['in'], 0, ',', '.') }}</div>
+            </article>
+        @else
+            <article class="m3-metric-card tx-metric-card--split max-lg:order-first m3-card-emerald">
+                <span class="text-xs font-medium text-muted">Arus Keuangan</span>
+                <div class="grid grid-cols-2 divide-x divide-emerald-500/25 gap-2.5 items-center">
+                    <div class="min-w-0">
+                        <div class="text-[11px] font-medium text-muted">Masuk / Omzet</div>
+                        <div class="font-mono-num text-[15px] sm:text-base xl:text-lg font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                            Rp {{ number_format($summary['in'], 0, ',', '.') }}
+                        </div>
+                    </div>
+                    <div class="min-w-0 ps-2.5">
+                        <div class="text-[11px] font-medium text-muted">Modal Keluar</div>
+                        <div class="font-mono-num text-[15px] sm:text-base xl:text-lg font-bold text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                            Rp {{ number_format($summary['modal'], 0, ',', '.') }}
+                        </div>
+                    </div>
+                </div>
+            </article>
+        @endif
         <article class="m3-metric-card m3-card-rose">
             <span class="text-xs font-medium text-muted">Pengeluaran</span>
             <div class="font-mono-num text-lg font-bold text-rose-700 dark:text-rose-400">Rp {{ number_format($summary['out'], 0, ',', '.') }}</div>
         </article>
-        <article class="m3-metric-card m3-card-blue">
+        <article class="m3-metric-card {{ $scopeFilter !== 'pribadi' ? 'max-lg:col-span-2' : '' }} m3-card-blue">
             <span class="text-xs font-medium text-muted">Laba Kotor Lunas</span>
             <div>
                 <div class="font-mono-num text-lg font-bold text-blue-700 dark:text-blue-300">+Rp {{ number_format($summary['profit'], 0, ',', '.') }}</div>

@@ -50,6 +50,9 @@ class StageOneAuthAndDashboardTest extends TestCase
             ->assertStatus(200)
             ->assertSee('Bank BCA')
             ->assertSee('Saldo Server Pulsa')
+            ->assertSee('Arus Keuangan')
+            ->assertSee('Masuk / Omzet')
+            ->assertSee('Modal Keluar')
             ->assertSee('Kasbon &amp; Titipan Aktif', false)
             ->assertSee('Pengingat Pesanan Aktif', false)
             ->assertDontSee('FinBot Ledger Siap Digunakan')
@@ -60,17 +63,28 @@ class StageOneAuthAndDashboardTest extends TestCase
             ->get('/?scope=konter')
             ->assertStatus(200)
             ->assertSee('Laba Bersih Konter')
-            ->assertSee('Omzet Penjualan');
+            ->assertSee('Arus Keuangan')
+            ->assertSee('Modal Keluar');
 
         $this->actingAs($user)
             ->get('/?scope=pribadi')
             ->assertStatus(200)
-            ->assertSee('Belanja Pribadi');
+            ->assertSee('Uang Masuk')
+            ->assertSee('Belanja Pribadi')
+            ->assertDontSee('Modal Keluar');
 
         $this->actingAs($user)
             ->get('/transactions?scope=all')
             ->assertStatus(200)
+            ->assertSee('Arus Keuangan')
+            ->assertSee('Modal Keluar')
             ->assertSee('Pulsa Telkomsel 20rb');
+
+        $this->actingAs($user)
+            ->get('/transactions?scope=pribadi')
+            ->assertStatus(200)
+            ->assertSee('Uang Masuk')
+            ->assertDontSee('Modal Keluar');
 
         $this->actingAs($user)
             ->get('/transactions?scope=konter')

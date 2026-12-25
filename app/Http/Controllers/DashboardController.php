@@ -73,6 +73,7 @@ class DashboardController extends Controller
         $periodTx = $periodQuery->with('debt')->get();
 
         $incomePeriod = (int) $periodTx->whereIn('type', ['income', 'sale'])->sum('amount');
+        $modalPeriod = (int) $periodTx->where('type', 'sale')->sum('cost_amount');
         $expensePeriod = (int) $periodTx->where('type', 'expense')->sum('amount');
         $saleGrossProfit = (int) $periodTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->realizedProfitAmount());
         $salePendingDebtProfit = (int) $periodTx->where('type', 'sale')->sum(fn (Transaction $t) => $t->pendingDebtProfitAmount());
@@ -205,6 +206,7 @@ class DashboardController extends Controller
                 'open_payable' => $openPayable,
                 'open_payable_count' => $openPayableCount,
                 'income_period' => $incomePeriod,
+                'modal_period' => $modalPeriod,
                 'expense_period' => $expensePeriod,
                 'konter_net_profit' => $konterNetProfit,
                 'konter_income' => $konterIncome,
