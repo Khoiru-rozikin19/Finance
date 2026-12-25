@@ -753,4 +753,92 @@ class StageThreeWhatsappTest extends TestCase
         $this->assertSame($d2AfterSiti + 100000, $d2->fresh()->balance);
         $this->assertStringContainsString('Potong Titipan Rp 100.000', (string) $kasbonRes->json('reply'));
     }
+
+    public function test_kode_produk_and_kode_kategori_commands_return_complete_catalogs(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        config(['services.whatsapp.webhook_secret' => 'super-secret-wa']);
+
+        $user = User::where('email', 'rozikin@finbot.local')->firstOrFail();
+
+        \App\Models\Product::create([
+            'user_id' => $user->id,
+            'category_group' => 'XL',
+            'server_code' => 'XAK69',
+            'custom_code' => 'AKRAB69',
+            'name' => '38GB Reguler',
+            'cost_price' => 62150,
+            'sell_price' => 69000,
+            'is_active' => true,
+        ]);
+
+        \App\Models\Product::create([
+            'user_id' => $user->id,
+            'category_group' => 'Telkomsel',
+            'server_code' => 'TSEL5',
+            'custom_code' => null,
+            'name' => 'Telkomsel 5GB',
+            'cost_price' => 14500,
+            'sell_price' => null,
+            'is_active' => true,
+        ]);
+
+        \App\Models\Product::create([
+            'user_id' => $user->id,
+            'category_group' => 'Nonaktif',
+            'server_code' => 'DEAD1',
+            'custom_code' => null,
+            'name' => 'Produk Nonaktif',
+            'cost_price' => 10000,
+            'sell_price' => 12000,
+            'is_active' => false,
+        ]);
+
+        // 1. /kode produk returns all active products grouped by category_group, omitting inactive ones
+        $prodRes = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => '/kode produk',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'command']);
+
+        $prodReply = (string) $prodRes->json('reply');
+        $this->assertStringContainsString('Daftar Lengkap Produk & Harga', $prodReply);
+        $this->assertStringContainsString('AKRAB69', $prodReply);
+        $this->assertStringContainsString('XAK69', $prodReply);
+        $this->assertStringContainsString('Rp 62.150', $prodReply);
+        $this->assertStringContainsString('Rp 69.000', $prodReply);
+        $this->assertStringContainsString('TSEL5', $prodReply);
+        $this->assertStringNotContainsString('DEAD1', $prodReply);
+
+        // 2. /kode produk xl filters by category/name/code
+        $filterRes = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => '/kode produk xl',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'command']);
+
+        $filterReply = (string) $filterRes->json('reply');
+        $this->assertStringContainsString('AKRAB69', $filterReply);
+        $this->assertStringNotContainsString('TSEL5', $filterReply);
+
+        // 3. kode kategori (tanpa garis miring) returns complete category & keyword list
+        $catRes = $this->withHeader('X-Finbot-Secret', 'super-secret-wa')
+            ->postJson('/api/wa/webhook', [
+                'sender_number' => '6281234567890',
+                'message' => 'kode kategori',
+            ])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true, 'status' => 'command']);
+
+        $catReply = (string) $catRes->json('reply');
+        $this->assertStringContainsString('Daftar Lengkap Kategori', $catReply);
+        $this->assertStringContainsString('RUANG KONTER', $catReply);
+        $this->assertStringContainsString('RUANG PRIBADI', $catReply);
+        $this->assertStringContainsString('Makan & Minum', $catReply);
+        $this->assertStringContainsString('Penjualan Pulsa & Kuota', $catReply);
+    }
 }

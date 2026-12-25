@@ -286,7 +286,110 @@ class WhatsappBotService
             return '🧹 Memori percakapan AI sementara sudah direset.';
         }
 
-        if (in_array($lower, ['/kode', '/fast', '/shortcut'], true)) {
+        if (preg_match('/^\/?kode\s+produk(?:\s+(.+))?$/iu', $lower, $m) || in_array($lower, ['/produk', 'daftar produk'], true)) {
+            $filter = trim((string) ($m[1] ?? ''));
+            $productsQuery = $user->products()
+                ->where('is_active', true)
+                ->orderByRaw('COALESCE(category_group, \'\') ASC')
+                ->orderByRaw('CASE WHEN custom_code IS NOT NULL AND custom_code != \'\' THEN 0 ELSE 1 END ASC')
+                ->orderBy('cost_price')
+                ->orderBy('name');
+
+            if ($filter !== '') {
+                $like = '%'.$filter.'%';
+                $productsQuery->where(function ($q) use ($like): void {
+                    $q->where('server_code', 'like', $like)
+                        ->orWhere('custom_code', 'like', $like)
+                        ->orWhere('category_group', 'like', $like)
+                        ->orWhere('name', 'like', $like);
+                });
+            }
+
+            $products = $productsQuery->get();
+
+            if ($products->isEmpty()) {
+                return $filter !== ''
+                    ? "📦 Tidak ada produk aktif yang cocok dengan \"*{$filter}*\"."
+                    : '📦 Belum ada produk aktif terdaftar. Tambahkan atau impor daftar harga di menu *Produk & Harga* di website.';
+            }
+
+            $header = $filter !== ''
+                ? "🏷️ *Daftar Produk (Filter: \"{$filter}\")* ({$products->count()} produk)"
+                : "🏷️ *Daftar Lengkap Produk & Harga* ({$products->count()} produk)";
+
+            $lines = [$header];
+
+            foreach ($products->groupBy(fn (Product $p) => trim((string) ($p->category_group ?: 'Lainnya'))) as $groupName => $items) {
+                $lines[] = '';
+                $lines[] = "📁 *{$groupName}* ({$items->count()})";
+                foreach ($items as $p) {
+                    $codeLabel = ($p->custom_code && $p->custom_code !== $p->server_code)
+                        ? "`{$p->custom_code}` (`{$p->server_code}`)"
+                        : "`{$p->server_code}`";
+                    $modalText = 'Rp '.number_format($p->cost_price, 0, ',', '.');
+                    $sellText = $p->sell_price !== null
+                        ? 'Rp '.number_format($p->sell_price, 0, ',', '.')
+                        : '_belum diset_';
+                    $lines[] = "• {$codeLabel} · {$p->name} — Modal {$modalText} | Jual {$sellText}";
+                }
+            }
+
+            $lines[] = '';
+            $lines[] = '_Cara pakai: `jual <kode>`, `kasbon <nama> <kode>`, atau `<nama> ambil <kode>`._';
+            if ($filter === '') {
+                $lines[] = '_Filter cepat: ketik `/kode produk xl` atau `/kode produk tsel`._';
+            }
+
+            return implode("\n", $lines);
+        }
+
+        if (preg_match('/^\/?kode\s+kategori$/iu', $lower) || in_array($lower, ['/kategori', 'daftar kategori'], true)) {
+            $categories = $user->categories()
+                ->orderBy('scope')
+                ->orderBy('type')
+                ->orderBy('sort_order')
+                ->orderBy('name')
+                ->get();
+
+            if ($categories->isEmpty()) {
+                return '🗂️ Belum ada kategori terdaftar.';
+            }
+
+            $typeLabels = [
+                'sale' => 'Penjualan',
+                'income' => 'Pemasukan',
+                'expense' => 'Pengeluaran',
+                'transfer' => 'Transfer/Kulak',
+                'adjustment' => 'Penyesuaian',
+            ];
+
+            $lines = ["🗂️ *Daftar Lengkap Kategori* ({$categories->count()} kategori)"];
+
+            foreach ($categories->groupBy('scope') as $scope => $items) {
+                $scopeTitle = $scope === 'konter' ? '🏪 *RUANG KONTER*' : '🏠 *RUANG PRIBADI*';
+                $lines[] = '';
+                $lines[] = $scopeTitle;
+                foreach ($items as $cat) {
+                    $typeLabel = $typeLabels[$cat->type] ?? ucfirst((string) $cat->type);
+                    $lines[] = "• *{$cat->name}* `[{$typeLabel}]`";
+                    $kws = collect($cat->keywords ?? [])
+                        ->map(fn ($k) => trim((string) $k))
+                        ->filter()
+                        ->map(fn (string $k) => "`{$k}`")
+                        ->implode(', ');
+                    if ($kws !== '') {
+                        $lines[] = "  Kata kunci: {$kws}";
+                    }
+                }
+            }
+
+            $lines[] = '';
+            $lines[] = '_Kata kunci dipakai otomatis saat mencatat transaksi lewat Fast-Path maupun AI._';
+
+            return implode("\n", $lines);
+        }
+
+        if (in_array($lower, ['/kode', 'kode', '/fast', '/shortcut'], true)) {
             $wallets = $user->wallets()->where('is_active', true)->get();
             $walletHints = $wallets->map(function (Wallet $w): string {
                 $aliases = collect($w->aliases ?? [])->filter()->implode(', ');
@@ -356,6 +459,7 @@ class WhatsappBotService
                 '*7. Pindah Saldo & Cek Cepat*',
                 '• Pindah: `pindah 32k c ke d2` · `tf c b 6.8jt`',
                 '• Cek: `saldo` · `kasbon` · `rekap` · `rekap bulan ini` · `batal`',
+                '• Daftar lengkap: `/kode produk` · `kode kategori` _(filter: `/kode produk xl`)_',
                 '• Kontrol AI: `/ai` · `/mode keuangan` · `/mode chat` · `/reset`',
                 '',
                 '*8. Pengingat Pesanan* _(Non-keuangan, notif per jam)_',
