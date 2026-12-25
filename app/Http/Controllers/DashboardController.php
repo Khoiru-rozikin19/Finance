@@ -124,7 +124,7 @@ class DashboardController extends Controller
         $monthTx = $user->transactions()
             ->where('transacted_at', '>=', $monthStart)
             ->when($scope !== 'all', fn ($q) => $q->where('scope', $scope))
-            ->with(['debt', 'debtPayments'])
+            ->with(['debt', 'debtPayments', 'wallet', 'targetWallet', 'category', 'payments.wallet'])
             ->get();
 
         $monthReceivablePayments = $scope === 'pribadi'
@@ -133,7 +133,7 @@ class DashboardController extends Controller
                 ->where('paid_at', '>=', $monthStart)
                 ->whereNotNull('wallet_id')
                 ->whereHas('debt', fn ($q) => $q->where('type', 'receivable'))
-                ->with('debt.transaction')
+                ->with(['debt.transaction', 'wallet'])
                 ->get()
                 ->filter(function ($dp) use ($scope): bool {
                     if ($scope === 'all') {
@@ -227,6 +227,145 @@ class DashboardController extends Controller
             ];
         }
 
+        // Breakdown lists for the 4 cashflow summary info popups
+        $inBreakdown = collect();
+        $outBreakdown = collect();
+        $profitBreakdown = collect();
+        $debtBreakdown = collect();
+
+        foreach ($monthTx as $t) {
+            $ts = $t->transacted_at?->getTimestamp() ?? 0;
+            $timeStr = $t->transacted_at?->format('d M Y, H:i') ?? '-';
+
+            if ($t->type === 'income' && $t->amount > 0) {
+                $inBreakdown->push([
+                    'ts' => $ts,
+                    'title' => $t->title ?: ($t->category?->name ?? 'Pemasukan'),
+                    'badge' => $t->scope === 'konter' ? 'Jasa Konter' : 'Pemasukan',
+                    'tone' => 'emerald',
+                    'meta' => $timeStr.($t->wallet ? ' → '.$t->wallet->name : ''),
+                    'amount' => $t->amount,
+                    'signed' => false,
+                ]);
+                if ($scope === 'pribadi' || $t->scope === 'konter') {
+                    $profitBreakdown->push([
+                        'ts' => $ts,
+                        'title' => $t->title ?: ($t->category?->name ?? 'Pemasukan'),
+                        'badge' => $scope === 'pribadi' ? 'Pemasukan' : 'Jasa Non-Modal',
+                        'tone' => 'emerald',
+                        'meta' => $timeStr.($t->wallet ? ' · '.$t->wallet->name : ''),
+                        'amount' => $t->amount,
+                        'signed' => true,
+                    ]);
+                }
+            } elseif ($t->type === 'sale') {
+                $titipanPaid = (int) $t->debtPayments->sum('amount');
+                $cashReceived = max(0, $t->amount - $t->debt_amount - $titipanPaid);
+                if ($cashReceived > 0) {
+                    $destWalletNames = $t->payments->isNotEmpty()
+                        ? $t->payments->map(fn ($p) => $p->wallet?->name)->filter()->implode(' + ')
+                        : ($t->wallet?->name ?? 'Kas');
+                    $inBreakdown->push([
+                        'ts' => $ts,
+                        'title' => $t->title,
+                        'badge' => $t->debt_amount > 0 ? 'DP Penjualan' : 'Penjualan',
+                        'tone' => 'emerald',
+                        'meta' => $timeStr.' → '.$destWalletNames,
+                        'amount' => $cashReceived,
+                        'signed' => false,
+                    ]);
+                }
+                if ($t->cost_amount > 0) {
+                    $outBreakdown->push([
+                        'ts' => $ts,
+                        'title' => $t->title,
+                        'badge' => 'Modal Jual',
+                        'tone' => 'amber',
+                        'meta' => $timeStr.($t->targetWallet ? ' · Potong '.$t->targetWallet->name : ''),
+                        'amount' => $t->cost_amount,
+                        'signed' => false,
+                    ]);
+                }
+                if ($scope !== 'pribadi') {
+                    $realized = $t->realizedProfitAmount();
+                    if ($realized !== 0) {
+                        $profitBreakdown->push([
+                            'ts' => $ts,
+                            'title' => $t->title,
+                            'badge' => 'Laba Penjualan',
+                            'tone' => $realized >= 0 ? 'blue' : 'rose',
+                            'meta' => $timeStr.' · Jual Rp '.number_format($t->amount, 0, ',', '.').' − Modal Rp '.number_format($t->cost_amount, 0, ',', '.'),
+                            'amount' => $realized,
+                            'signed' => true,
+                        ]);
+                    }
+                }
+            } elseif ($t->type === 'expense' && $t->amount > 0) {
+                $outBreakdown->push([
+                    'ts' => $ts,
+                    'title' => $t->title ?: ($t->category?->name ?? 'Pengeluaran'),
+                    'badge' => $t->scope === 'konter' ? 'Biaya Konter' : 'Pengeluaran',
+                    'tone' => 'rose',
+                    'meta' => $timeStr.($t->wallet ? ' · '.$t->wallet->name : ''),
+                    'amount' => $t->amount,
+                    'signed' => false,
+                ]);
+                if ($scope === 'pribadi' || $t->scope === 'konter') {
+                    $profitBreakdown->push([
+                        'ts' => $ts,
+                        'title' => $t->title ?: ($t->category?->name ?? 'Pengeluaran'),
+                        'badge' => $t->scope === 'konter' ? 'Biaya Konter' : 'Pengeluaran',
+                        'tone' => 'rose',
+                        'meta' => $timeStr.($t->wallet ? ' · '.$t->wallet->name : ''),
+                        'amount' => -$t->amount,
+                        'signed' => true,
+                    ]);
+                }
+            }
+        }
+
+        foreach ($monthReceivablePayments as $dp) {
+            $paidAt = $dp->paid_at ?? $dp->created_at;
+            $debtorName = $dp->debt?->debtor_name ?? 'Pelanggan';
+            $inBreakdown->push([
+                'ts' => $paidAt?->getTimestamp() ?? 0,
+                'title' => 'Pelunasan hutang '.$debtorName,
+                'badge' => 'Pelunasan Piutang',
+                'tone' => 'blue',
+                'meta' => ($paidAt?->format('d M Y, H:i') ?? '-').($dp->wallet ? ' → '.$dp->wallet->name : ''),
+                'amount' => (int) $dp->amount,
+                'signed' => false,
+            ]);
+        }
+
+        foreach ($monthReceivableDebts as $d) {
+            $effectiveAt = $d->transaction?->transacted_at ?? $d->created_at;
+            $desc = $d->transaction?->title ?: ($d->notes ?: 'Kasbon / Pinjaman');
+            $badge = $d->remaining_amount <= 0
+                ? 'Sudah Lunas'
+                : ($d->paid_amount > 0
+                    ? 'Cicilan · Sisa Rp '.number_format($d->remaining_amount, 0, ',', '.')
+                    : 'Belum Lunas');
+            $tone = $d->remaining_amount <= 0 ? 'emerald' : 'amber';
+
+            $debtBreakdown->push([
+                'ts' => $effectiveAt?->getTimestamp() ?? 0,
+                'title' => ($d->debtor_name ?: 'Pelanggan').' — '.$desc,
+                'badge' => $badge,
+                'tone' => $tone,
+                'meta' => $effectiveAt?->format('d M Y, H:i') ?? '-',
+                'amount' => (int) $d->total_amount,
+                'signed' => false,
+            ]);
+        }
+
+        $cashflowBreakdowns = [
+            'income' => $inBreakdown->sortByDesc('ts')->values()->all(),
+            'expense' => $outBreakdown->sortByDesc('ts')->values()->all(),
+            'profit' => $profitBreakdown->sortByDesc('ts')->values()->all(),
+            'debt' => $debtBreakdown->sortByDesc('ts')->values()->all(),
+        ];
+
         // Latest WA Logs & Actionable Notifications (for the header bell dialog)
         $waLogs = $user->waLogs()
             ->with('transaction.category')
@@ -273,6 +412,7 @@ class DashboardController extends Controller
             'wallets' => $wallets,
             'budgets' => $budgets,
             'cashflow' => $cashflow,
+            'cashflowBreakdowns' => $cashflowBreakdowns,
             'openDebts' => $openDebts,
             'activeReminders' => $activeReminders,
             'waLogs' => $waLogs,

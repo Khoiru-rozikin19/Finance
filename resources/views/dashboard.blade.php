@@ -479,23 +479,35 @@
 
                 <!-- Monthly 4-Metric Summary Strip -->
                 <figcaption class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                    <div class="rounded-xl px-2.5 py-2 border border-emerald-500/20 bg-emerald-500/5">
-                        <div class="text-[10px] text-muted">Masuk Bulan Ini</div>
-                        <div class="font-mono-num text-xs font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($cashflowInTotal, 0, ',', '.') }}</div>
-                    </div>
-                    <div class="rounded-xl px-2.5 py-2 border border-rose-500/20 bg-rose-500/5">
-                        <div class="text-[10px] text-muted">Keluar Bulan Ini</div>
-                        <div class="font-mono-num text-xs font-bold text-rose-700 dark:text-rose-400">Rp {{ number_format($cashflowOutTotal, 0, ',', '.') }}</div>
-                    </div>
-                    <div class="rounded-xl px-2.5 py-2 border border-blue-500/20 bg-blue-500/5">
-                        <div class="text-[10px] text-muted">{{ $scope === 'pribadi' ? 'Selisih Kas' : 'Laba Bulan Ini' }}</div>
-                        <div class="font-mono-num text-xs font-bold text-blue-700 dark:text-blue-300">
-                            {{ $cashflowProfitTotal >= 0 ? '+' : '-' }}Rp {{ number_format(abs($cashflowProfitTotal), 0, ',', '.') }}
+                    <div class="rounded-xl px-2.5 py-2 border border-emerald-500/20 bg-emerald-500/5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-[10px] text-muted">Masuk Bulan Ini</div>
+                            <div class="font-mono-num text-xs font-bold text-emerald-700 dark:text-emerald-400">Rp {{ number_format($cashflowInTotal, 0, ',', '.') }}</div>
                         </div>
+                        <button type="button" command="show-modal" commandfor="cf-detail-dialog-income" aria-label="Lihat rincian Masuk Bulan Ini" class="w-6 h-6 rounded-full shrink-0 inline-flex items-center justify-center text-[11px] font-bold border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer">i</button>
                     </div>
-                    <div class="rounded-xl px-2.5 py-2 border border-amber-500/20 bg-amber-500/5">
-                        <div class="text-[10px] text-muted">Hutang Bulan Ini</div>
-                        <div class="font-mono-num text-xs font-bold text-amber-700 dark:text-amber-300">Rp {{ number_format($cashflowDebtTotal, 0, ',', '.') }}</div>
+                    <div class="rounded-xl px-2.5 py-2 border border-rose-500/20 bg-rose-500/5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-[10px] text-muted">Keluar Bulan Ini</div>
+                            <div class="font-mono-num text-xs font-bold text-rose-700 dark:text-rose-400">Rp {{ number_format($cashflowOutTotal, 0, ',', '.') }}</div>
+                        </div>
+                        <button type="button" command="show-modal" commandfor="cf-detail-dialog-expense" aria-label="Lihat rincian Keluar Bulan Ini" class="w-6 h-6 rounded-full shrink-0 inline-flex items-center justify-center text-[11px] font-bold border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer">i</button>
+                    </div>
+                    <div class="rounded-xl px-2.5 py-2 border border-blue-500/20 bg-blue-500/5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-[10px] text-muted">{{ $scope === 'pribadi' ? 'Selisih Kas' : 'Laba Bulan Ini' }}</div>
+                            <div class="font-mono-num text-xs font-bold text-blue-700 dark:text-blue-300">
+                                {{ $cashflowProfitTotal >= 0 ? '+' : '-' }}Rp {{ number_format(abs($cashflowProfitTotal), 0, ',', '.') }}
+                            </div>
+                        </div>
+                        <button type="button" command="show-modal" commandfor="cf-detail-dialog-profit" aria-label="Lihat rincian {{ $scope === 'pribadi' ? 'Selisih Kas' : 'Laba Bulan Ini' }}" class="w-6 h-6 rounded-full shrink-0 inline-flex items-center justify-center text-[11px] font-bold border border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 transition cursor-pointer">i</button>
+                    </div>
+                    <div class="rounded-xl px-2.5 py-2 border border-amber-500/20 bg-amber-500/5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-[10px] text-muted">Hutang Bulan Ini</div>
+                            <div class="font-mono-num text-xs font-bold text-amber-700 dark:text-amber-300">Rp {{ number_format($cashflowDebtTotal, 0, ',', '.') }}</div>
+                        </div>
+                        <button type="button" command="show-modal" commandfor="cf-detail-dialog-debt" aria-label="Lihat rincian Hutang Bulan Ini" class="w-6 h-6 rounded-full shrink-0 inline-flex items-center justify-center text-[11px] font-bold border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition cursor-pointer">i</button>
                     </div>
                 </figcaption>
             </figure>
@@ -747,4 +759,109 @@
             <div id="quick-search-results" class="space-y-2 max-h-72 overflow-y-auto"></div>
         </div>
     </dialog>
+
+    @php
+        $cfDialogs = [
+            [
+                'id' => 'cf-detail-dialog-income',
+                'title' => 'Rincian Uang Masuk Bulan Ini',
+                'subtitle' => 'Total kas riil masuk: Rp '.number_format($cashflowInTotal, 0, ',', '.').' · '.count($cashflowBreakdowns['income'] ?? []).' catatan',
+                'items' => $cashflowBreakdowns['income'] ?? [],
+                'empty' => 'Belum ada uang masuk tercatat bulan ini.',
+                'link' => route('transactions.index', ['scope' => $scope !== 'all' ? $scope : null]),
+                'linkLabel' => 'Buka Riwayat Transaksi →',
+            ],
+            [
+                'id' => 'cf-detail-dialog-expense',
+                'title' => 'Rincian Uang Keluar Bulan Ini',
+                'subtitle' => 'Total modal terjual + biaya: Rp '.number_format($cashflowOutTotal, 0, ',', '.').' · '.count($cashflowBreakdowns['expense'] ?? []).' catatan',
+                'items' => $cashflowBreakdowns['expense'] ?? [],
+                'empty' => 'Belum ada pengeluaran maupun modal keluar bulan ini.',
+                'link' => route('transactions.index', ['scope' => $scope !== 'all' ? $scope : null]),
+                'linkLabel' => 'Buka Riwayat Transaksi →',
+            ],
+            [
+                'id' => 'cf-detail-dialog-profit',
+                'title' => $scope === 'pribadi' ? 'Rincian Selisih Kas Bulan Ini' : 'Rincian Laba Bulan Ini',
+                'subtitle' => 'Total: '.($cashflowProfitTotal >= 0 ? '+' : '-').'Rp '.number_format(abs($cashflowProfitTotal), 0, ',', '.').' · '.count($cashflowBreakdowns['profit'] ?? []).' catatan'.($cashflowPendingProfitTotal > 0 ? ' (+Rp '.number_format($cashflowPendingProfitTotal, 0, ',', '.').' masih di piutang)' : ''),
+                'items' => $cashflowBreakdowns['profit'] ?? [],
+                'empty' => 'Belum ada rincian laba bulan ini.',
+                'link' => route('transactions.index', ['scope' => $scope !== 'all' ? $scope : null, 'type' => $scope === 'pribadi' ? null : 'sale']),
+                'linkLabel' => 'Periksa Rincian Penjualan →',
+            ],
+            [
+                'id' => 'cf-detail-dialog-debt',
+                'title' => 'Rincian Hutang / Kasbon Bulan Ini',
+                'subtitle' => 'Total kasbon baru: Rp '.number_format($cashflowDebtTotal, 0, ',', '.').' · Sisa belum lunas: Rp '.number_format($cashflowDebtRemainingTotal, 0, ',', '.'),
+                'items' => $cashflowBreakdowns['debt'] ?? [],
+                'empty' => 'Belum ada kasbon atau pinjaman pelanggan bulan ini.',
+                'link' => route('debts.index'),
+                'linkLabel' => 'Buka Hutang & Piutang →',
+            ],
+        ];
+    @endphp
+
+    @foreach ($cfDialogs as $dlg)
+        <dialog id="{{ $dlg['id'] }}" closedby="any" class="app-dialog" aria-labelledby="{{ $dlg['id'] }}-title">
+            <div class="p-5 sm:p-6 space-y-4">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <h1 id="{{ $dlg['id'] }}-title" class="text-base font-bold">{{ $dlg['title'] }}</h1>
+                        <p class="text-xs text-muted mt-0.5 font-mono-num">{{ $dlg['subtitle'] }}</p>
+                    </div>
+                    <form method="dialog">
+                        <button type="submit" aria-label="Tutup rincian" class="m3-icon-btn border border-[var(--outline-variant)]">✕</button>
+                    </form>
+                </div>
+
+                <div class="space-y-2 max-h-96 overflow-y-auto pr-0.5">
+                    @forelse ($dlg['items'] as $row)
+                        @php
+                            $badgeClasses = match ($row['tone'] ?? 'blue') {
+                                'emerald' => 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                                'amber' => 'bg-amber-500/15 text-amber-800 dark:text-amber-300',
+                                'rose' => 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+                                default => 'bg-blue-500/15 text-blue-700 dark:text-blue-300',
+                            };
+                            $amtVal = (int) ($row['amount'] ?? 0);
+                            $amtColor = ! empty($row['signed'])
+                                ? ($amtVal >= 0 ? 'text-blue-700 dark:text-blue-300' : 'text-rose-700 dark:text-rose-400')
+                                : match ($row['tone'] ?? 'blue') {
+                                    'emerald' => 'text-emerald-700 dark:text-emerald-400',
+                                    'rose' => 'text-rose-700 dark:text-rose-400',
+                                    'amber' => 'text-amber-700 dark:text-amber-300',
+                                    default => 'text-blue-700 dark:text-blue-300',
+                                };
+                            $amtFormatted = ! empty($row['signed'])
+                                ? ($amtVal >= 0 ? '+' : '-').'Rp '.number_format(abs($amtVal), 0, ',', '.')
+                                : 'Rp '.number_format($amtVal, 0, ',', '.');
+                        @endphp
+                        <div class="m3-row-card flex items-start justify-between gap-3">
+                            <div class="min-w-0 space-y-1">
+                                <div class="text-xs font-bold leading-snug">{{ $row['title'] }}</div>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold {{ $badgeClasses }}">{{ $row['badge'] }}</span>
+                                    <span class="text-[10.5px] text-muted font-mono-num">{{ $row['meta'] }}</span>
+                                </div>
+                            </div>
+                            <div class="font-mono-num text-xs font-bold whitespace-nowrap shrink-0 {{ $amtColor }}">
+                                {{ $amtFormatted }}
+                            </div>
+                        </div>
+                    @empty
+                        <div class="m3-row-card text-center py-6 text-xs text-muted">
+                            {{ $dlg['empty'] }}
+                        </div>
+                    @endforelse
+                </div>
+
+                <div class="flex items-center justify-between gap-2 pt-1">
+                    <a href="{{ $dlg['link'] }}" class="text-xs font-semibold no-underline hover:underline" style="color: var(--primary);">{{ $dlg['linkLabel'] }}</a>
+                    <form method="dialog">
+                        <button type="submit" class="m3-btn-primary">Tutup</button>
+                    </form>
+                </div>
+            </div>
+        </dialog>
+    @endforeach
 @endsection

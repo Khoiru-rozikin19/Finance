@@ -154,7 +154,12 @@ class StageOneAuthAndDashboardTest extends TestCase
             ->assertSee('Masuk Bulan Ini')
             ->assertSee('Keluar Bulan Ini')
             ->assertSee('Laba Bulan Ini')
-            ->assertSee('Hutang Bulan Ini');
+            ->assertSee('Hutang Bulan Ini')
+            ->assertSee('cf-detail-dialog-income')
+            ->assertSee('cf-detail-dialog-expense')
+            ->assertSee('cf-detail-dialog-profit')
+            ->assertSee('cf-detail-dialog-debt')
+            ->assertSee('Rincian Uang Masuk Bulan Ini');
 
         $cashflow = $res->viewData('cashflow');
         $this->assertCount(4, $cashflow);
