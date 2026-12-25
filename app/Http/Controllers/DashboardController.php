@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Transaction;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\View\View;
 
 class DashboardController extends Controller
@@ -70,7 +71,7 @@ class DashboardController extends Controller
             $periodQuery->where('scope', $scope);
         }
 
-        $periodTx = $periodQuery->with('debt')->get();
+        $periodTx = $periodQuery->with(['debt', 'wallet', 'category'])->get();
 
         $incomePeriod = (int) $periodTx->whereIn('type', ['income', 'sale'])->sum('amount');
         $modalPeriod = (int) $periodTx->where('type', 'sale')->sum('cost_amount');
@@ -230,7 +231,6 @@ class DashboardController extends Controller
         // Breakdown lists for the 4 cashflow summary info popups
         $inBreakdown = collect();
         $outBreakdown = collect();
-        $profitBreakdown = collect();
         $debtBreakdown = collect();
 
         foreach ($monthTx as $t) {
@@ -247,17 +247,6 @@ class DashboardController extends Controller
                     'amount' => $t->amount,
                     'signed' => false,
                 ]);
-                if ($scope === 'pribadi' || $t->scope === 'konter') {
-                    $profitBreakdown->push([
-                        'ts' => $ts,
-                        'title' => $t->title ?: ($t->category?->name ?? 'Pemasukan'),
-                        'badge' => $scope === 'pribadi' ? 'Pemasukan' : 'Jasa Non-Modal',
-                        'tone' => 'emerald',
-                        'meta' => $timeStr.($t->wallet ? ' · '.$t->wallet->name : ''),
-                        'amount' => $t->amount,
-                        'signed' => true,
-                    ]);
-                }
             } elseif ($t->type === 'sale') {
                 $titipanPaid = (int) $t->debtPayments->sum('amount');
                 $cashReceived = max(0, $t->amount - $t->debt_amount - $titipanPaid);
@@ -286,20 +275,6 @@ class DashboardController extends Controller
                         'signed' => false,
                     ]);
                 }
-                if ($scope !== 'pribadi') {
-                    $realized = $t->realizedProfitAmount();
-                    if ($realized !== 0) {
-                        $profitBreakdown->push([
-                            'ts' => $ts,
-                            'title' => $t->title,
-                            'badge' => 'Laba Penjualan',
-                            'tone' => $realized >= 0 ? 'blue' : 'rose',
-                            'meta' => $timeStr.' · Jual Rp '.number_format($t->amount, 0, ',', '.').' − Modal Rp '.number_format($t->cost_amount, 0, ',', '.'),
-                            'amount' => $realized,
-                            'signed' => true,
-                        ]);
-                    }
-                }
             } elseif ($t->type === 'expense' && $t->amount > 0) {
                 $outBreakdown->push([
                     'ts' => $ts,
@@ -310,17 +285,6 @@ class DashboardController extends Controller
                     'amount' => $t->amount,
                     'signed' => false,
                 ]);
-                if ($scope === 'pribadi' || $t->scope === 'konter') {
-                    $profitBreakdown->push([
-                        'ts' => $ts,
-                        'title' => $t->title ?: ($t->category?->name ?? 'Pengeluaran'),
-                        'badge' => $t->scope === 'konter' ? 'Biaya Konter' : 'Pengeluaran',
-                        'tone' => 'rose',
-                        'meta' => $timeStr.($t->wallet ? ' · '.$t->wallet->name : ''),
-                        'amount' => -$t->amount,
-                        'signed' => true,
-                    ]);
-                }
             }
         }
 
@@ -362,7 +326,10 @@ class DashboardController extends Controller
         $cashflowBreakdowns = [
             'income' => $inBreakdown->sortByDesc('ts')->values()->all(),
             'expense' => $outBreakdown->sortByDesc('ts')->values()->all(),
-            'profit' => $profitBreakdown->sortByDesc('ts')->values()->all(),
+            'profit' => $this->buildProfitBreakdown($monthTx, $scope),
+            'konter_period_profit' => $scope === 'konter'
+                ? $this->buildProfitBreakdown($periodTx, 'konter')
+                : [],
             'debt' => $debtBreakdown->sortByDesc('ts')->values()->all(),
         ];
 
@@ -440,5 +407,58 @@ class DashboardController extends Controller
                 'tx_count_period' => $periodTx->count(),
             ],
         ]);
+    }
+
+    /**
+     * Build sorted profit / net-cash breakdown items for detail popups.
+     *
+     * @param  Collection<int, Transaction>  $txs
+     * @return list<array<string, mixed>>
+     */
+    private function buildProfitBreakdown(Collection $txs, string $scope): array
+    {
+        $items = collect();
+
+        foreach ($txs as $t) {
+            $ts = $t->transacted_at?->getTimestamp() ?? 0;
+            $timeStr = $t->transacted_at?->format('d M Y, H:i') ?? '-';
+
+            if ($t->type === 'income' && $t->amount > 0 && ($scope === 'pribadi' || $t->scope === 'konter')) {
+                $items->push([
+                    'ts' => $ts,
+                    'title' => $t->title ?: ($t->category?->name ?? 'Pemasukan'),
+                    'badge' => $scope === 'pribadi' ? 'Pemasukan' : 'Jasa Non-Modal',
+                    'tone' => 'emerald',
+                    'meta' => $timeStr.($t->wallet ? ' · '.$t->wallet->name : ''),
+                    'amount' => $t->amount,
+                    'signed' => true,
+                ]);
+            } elseif ($t->type === 'sale' && $scope !== 'pribadi') {
+                $realized = $t->realizedProfitAmount();
+                if ($realized !== 0) {
+                    $items->push([
+                        'ts' => $ts,
+                        'title' => $t->title,
+                        'badge' => 'Laba Penjualan',
+                        'tone' => $realized >= 0 ? 'blue' : 'rose',
+                        'meta' => $timeStr.' · Jual Rp '.number_format($t->amount, 0, ',', '.').' − Modal Rp '.number_format($t->cost_amount, 0, ',', '.'),
+                        'amount' => $realized,
+                        'signed' => true,
+                    ]);
+                }
+            } elseif ($t->type === 'expense' && $t->amount > 0 && ($scope === 'pribadi' || $t->scope === 'konter')) {
+                $items->push([
+                    'ts' => $ts,
+                    'title' => $t->title ?: ($t->category?->name ?? 'Pengeluaran'),
+                    'badge' => $t->scope === 'konter' ? 'Biaya Konter' : 'Pengeluaran',
+                    'tone' => 'rose',
+                    'meta' => $timeStr.($t->wallet ? ' · '.$t->wallet->name : ''),
+                    'amount' => -$t->amount,
+                    'signed' => true,
+                ]);
+            }
+        }
+
+        return $items->sortByDesc('ts')->values()->all();
     }
 }

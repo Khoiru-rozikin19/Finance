@@ -190,7 +190,7 @@
                         <div class="font-mono-num text-lg sm:text-xl font-bold tracking-tight {{ $summary['konter_net_profit'] >= 0 ? 'text-blue-700 dark:text-blue-300' : 'text-rose-700 dark:text-rose-400' }}">
                             {{ $summary['konter_net_profit'] >= 0 ? '+' : '-' }}Rp {{ number_format(abs($summary['konter_net_profit']), 0, ',', '.') }}
                         </div>
-                        <a href="{{ route('transactions.index', ['scope' => 'konter', 'type' => 'sale']) }}" aria-label="Lihat detail penjualan konter" class="text-xs font-semibold text-blue-700 dark:text-blue-300 no-underline hover:underline">Rincian →</a>
+                        <button type="button" command="show-modal" commandfor="kpi-dialog-konter-profit" aria-label="Lihat rincian Laba Bersih Konter" class="text-xs font-semibold text-blue-700 dark:text-blue-300 hover:underline cursor-pointer bg-transparent border-0 p-0">Rincian →</button>
                     </div>
                     <footer class="text-[11px] text-muted font-mono-num">
                         Biaya konter: Rp {{ number_format($summary['expense_period'], 0, ',', '.') }}
@@ -799,6 +799,18 @@
                 'linkLabel' => 'Buka Hutang & Piutang →',
             ],
         ];
+
+        if ($scope === 'konter') {
+            $cfDialogs[] = [
+                'id' => 'kpi-dialog-konter-profit',
+                'title' => 'Rincian Laba Bersih Konter ('.$periodLabel.')',
+                'subtitle' => 'Total laba bersih: '.($summary['konter_net_profit'] >= 0 ? '+' : '-').'Rp '.number_format(abs($summary['konter_net_profit']), 0, ',', '.').' · '.count($cashflowBreakdowns['konter_period_profit'] ?? []).' catatan'.(($summary['sale_pending_debt_profit'] ?? 0) > 0 ? ' (+Rp '.number_format($summary['sale_pending_debt_profit'], 0, ',', '.').' masih di piutang)' : ''),
+                'items' => $cashflowBreakdowns['konter_period_profit'] ?? [],
+                'empty' => 'Belum ada rincian laba bersih konter pada periode '.$periodLabel.'.',
+                'link' => route('transactions.index', ['scope' => 'konter', 'type' => 'sale']),
+                'linkLabel' => 'Buka Riwayat Penjualan Konter →',
+            ];
+        }
     @endphp
 
     @foreach ($cfDialogs as $dlg)
