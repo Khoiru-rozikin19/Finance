@@ -971,10 +971,16 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!isEligibleLink(a)) return;
             hoverTimer = window.setTimeout(() => {
                 fetchPageHtml(a.href, true).catch(() => {});
-            }, 45);
+            }, 30);
         }, true);
         document.addEventListener('pointerleave', (e) => {
             if (e.target.closest?.('a')) window.clearTimeout(hoverTimer);
+        }, true);
+        document.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            const a = e.target.closest?.('a');
+            if (!isEligibleLink(a)) return;
+            fetchPageHtml(a.href, true).catch(() => {});
         }, true);
 
         const swapFromHtml = async (url, dirHint = null, pushHistory = true) => {
